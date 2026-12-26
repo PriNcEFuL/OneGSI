@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="liquid_glass_surface">#ECFFFFFF</color>
+    <color name="liquid_glass_surface_elevated">#F2F5F7FC</color>
+    <color name="liquid_glass_card">#99FFFFFF</color>
+    <color name="liquid_glass_card_subtle">#66FFFFFF</color>
+    <color name="liquid_glass_stroke">#66FFFFFF</color>
+    <color name="liquid_glass_stroke_soft">#22000000</color>
+    <color name="liquid_glass_nav_bg">#D9FFFFFF</color>
+    <color name="liquid_glass_nav_active">#1A0066CC</color>
+    <color name="liquid_glass_accent">#FF0066CC</color>
+    <color name="liquid_glass_accent_pressed">#CC0052A3</color>
+    <color name="liquid_glass_accent_soft">#1A0066CC</color>
+    <color name="liquid_glass_text_primary">#FF10131A</color>
+    <color name="liquid_glass_text_secondary">#CC1E2430</color>
+    <color name="liquid_glass_text_muted">#8A1E2430</color>
+</resources>

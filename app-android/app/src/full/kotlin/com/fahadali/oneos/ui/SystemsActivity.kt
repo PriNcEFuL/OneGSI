@@ -82,6 +82,7 @@ open class SystemsActivity : ToolbarActivity() {
             fillHorizontalPadding = false
         }
         findViewById<View>(dev.oneuiproject.oneui.design.R.id.tbl_bottom_corners).visibility = View.GONE
+        FloatingGlassNav.attach(this, FloatingGlassNav.Tab.SYSTEMS) { chooseCustomGsi(null) }
     }
 
     override fun onActivityReenter(resultCode: Int, data: Intent?) {

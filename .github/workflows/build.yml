@@ -114,33 +114,28 @@ jobs:
           path: app-android/**/build/reports/tests/**
           if-no-files-found: ignore
 
-      - name: Build APKs and run staging checks
+      - name: Build Custom GSI APK and run staging checks
         working-directory: app-android
         run: |
-          ./gradlew assembleFullRelease assembleFullDebug assembleProbeRelease --stacktrace
+          ./gradlew assembleFullRelease --stacktrace
 
       - name: Package dist artifacts and update.json
         run: |
           mkdir -p dist
           FULL_REL=$(ls app-android/app/build/outputs/apk/full/release/*.apk | head -n 1)
-          FULL_DBG=$(ls app-android/app/build/outputs/apk/full/debug/*.apk | head -n 1)
-          PROBE_REL=$(ls app-android/app/build/outputs/apk/probe/release/*.apk | head -n 1)
-          cp "$FULL_REL" "dist/OneOS-0.5.79.apk"
           cp "$FULL_REL" "dist/OneOS-0.5.79-custom-gsi.apk"
-          cp "$FULL_DBG" "dist/OneOS-0.5.79-custom-gsi-debug.apk"
-          cp "$PROBE_REL" "dist/OneOS-Probe-0.5.79.apk"
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
           python3 - <<'PY'
           import hashlib, json, pathlib
-          apk = pathlib.Path("dist/OneOS-0.5.79.apk")
+          apk = pathlib.Path("dist/OneOS-0.5.79-custom-gsi.apk")
           data = apk.read_bytes()
           meta = {
               "versionCode": 223,
               "versionName": "0.5.79",
               "bytes": len(data),
               "sha256": hashlib.sha256(data).hexdigest(),
-              "apk": "https://github.com/PriNcEFuL/OneOS/releases/download/v0.5.79/OneOS-0.5.79.apk",
-              "notes": "Custom GSI import and in-place updates with OneOS per-device fixes.",
+              "apk": "https://github.com/PriNcEFuL/OneOS/releases/download/v0.5.79/OneOS-0.5.79-custom-gsi.apk",
+              "notes": "Liquid Glass UI, floating nav bar, manual device fixes profile selector, and DEX v041 support.",
               "systems": "*",
           }
           pathlib.Path("dist/update.json").write_text(json.dumps(meta, indent=2) + "\n")
@@ -165,14 +160,15 @@ jobs:
             Built from source via GitHub Actions on `PriNcEFuL/OneOS`.
 
             **What's included:**
+            - Liquid Glass UI & floating pill navigation bar across OneOS
+            - Redesigned Add Custom GSI & Update GSI modals with clear selected-value cards
+            - Manual **Device fixes profile** selector listing every OneOS-supported Galaxy profile
+            - Full DEX v041 multi-section container support & `app_process64` heap headroom
             - Custom GSI import (`.img`, `.img.gz`, `.img.xz`, `.zip`, raw or Android Sparse v1.0, ext4 or EROFS)
             - In-place GSI updates keeping `/data`, apps, accounts, settings, and guest root modules
-            - Full OneOS per-device fixes, donor `PackageSet` static RROs, Samsung Camera kits, and `HotfixStore` support
 
             **Assets:**
-            - `OneOS-0.5.79.apk` / `OneOS-0.5.79-custom-gsi.apk` — signed full release build
-            - `OneOS-0.5.79-custom-gsi-debug.apk` — full debug build
-            - `OneOS-Probe-0.5.79.apk` — signed read-only probe build
+            - `OneOS-0.5.79-custom-gsi.apk` — signed Custom GSI release build
             - `SHA256SUMS.txt` & `update.json`
           files: dist/*
           make_latest: "true"
