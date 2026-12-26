@@ -245,8 +245,13 @@ class PatchEngineTest {
             .super Ljava/lang/Object;
 
             .method public destroy(Landroid/os/IVold;I)V
-                .locals 0
+                .locals 2
+                const/4 v0, 0x0
+                const/4 v1, 0x0
+                invoke-interface {p1, p2, v0, v1}, Landroid/os/IVold;->createUserStorageKeys(IZLjava/lang/String;)V
                 invoke-interface {p1, p2}, Landroid/os/IVold;->destroyUserStorageKeys(I)V
+                invoke-interface {p1, p2, v0}, Landroid/os/IVold;->unlockCeStorage(I[B)V
+                invoke-interface {p1, p2}, Landroid/os/IVold;->lockCeStorage(I)V
                 return-void
             .end method
             """.trimIndent(),
