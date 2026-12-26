@@ -18,6 +18,7 @@ import com.fahadali.oneos.R
 import com.fahadali.oneos.core.model.CustomGsiRegistry
 import com.fahadali.oneos.core.model.ImageRef
 import com.fahadali.oneos.core.model.PhoneProfile
+import com.fahadali.oneos.core.model.Profiles
 import com.fahadali.oneos.core.model.SystemFamily
 import com.fahadali.oneos.core.model.Units
 import com.fahadali.oneos.core.root.RootScript
@@ -148,6 +149,22 @@ internal object CustomGsiDialogs {
         }
         container.addView(spinner)
 
+        val deviceLabel = TextView(activity).apply {
+            text = activity.getString(R.string.custom_gsi_device_label)
+            setTextAppearance(R.style.OneOS_Text_Caption)
+            setPadding(0, gap, 0, (4 * density).toInt())
+        }
+        container.addView(deviceLabel)
+
+        val allProfiles = Profiles.BUILT_IN.filter { it.enabled }.sortedBy { it.label }
+        val autoLabel = profile?.let { activity.getString(R.string.custom_gsi_device_auto, it.label) }
+            ?: activity.getString(R.string.custom_gsi_device_auto_unknown)
+        val deviceLabels = listOf(autoLabel) + allProfiles.map { "${it.label} (${it.modelPrefix}, ${it.socModel})" }
+        val deviceSpinner = Spinner(activity).apply {
+            adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, deviceLabels)
+        }
+        container.addView(deviceSpinner)
+
         AlertDialog.Builder(activity)
             .setTitle(R.string.custom_gsi_add_title)
             .setView(container)
@@ -155,6 +172,8 @@ internal object CustomGsiDialogs {
                 val title = nameInput.text?.toString()?.trim()?.takeIf { it.isNotBlank() }
                 val famIdx = spinner.selectedItemPosition
                 val famOverride = if (famIdx > 0) families[famIdx - 1] else null
+                val devIdx = deviceSpinner.selectedItemPosition
+                val donorProfile = if (devIdx > 0) allProfiles[devIdx - 1] else profile
                 val entry = CustomGsiStore.addCustomGsi(
                     ctx = activity,
                     uri = file.uri,
@@ -162,7 +181,8 @@ internal object CustomGsiDialogs {
                     sizeBytes = file.sizeBytes,
                     customTitle = title,
                     familyOverride = famOverride,
-                    profile = profile,
+                    profile = donorProfile,
+                    donorProfileId = if (devIdx > 0) allProfiles[devIdx - 1].id else null,
                 )
                 onChanged()
                 PrepareJob.start(activity, PrepareJob.Plan(source = SessionPrefs.Source.GZ, targetCustomImageId = entry.id))
@@ -177,6 +197,8 @@ internal object CustomGsiDialogs {
                 val title = nameInput.text?.toString()?.trim()?.takeIf { it.isNotBlank() }
                 val famIdx = spinner.selectedItemPosition
                 val famOverride = if (famIdx > 0) families[famIdx - 1] else null
+                val devIdx = deviceSpinner.selectedItemPosition
+                val donorProfile = if (devIdx > 0) allProfiles[devIdx - 1] else profile
                 val entry = CustomGsiStore.addCustomGsi(
                     ctx = activity,
                     uri = file.uri,
@@ -184,7 +206,8 @@ internal object CustomGsiDialogs {
                     sizeBytes = file.sizeBytes,
                     customTitle = title,
                     familyOverride = famOverride,
-                    profile = profile,
+                    profile = donorProfile,
+                    donorProfileId = if (devIdx > 0) allProfiles[devIdx - 1].id else null,
                 )
                 onChanged()
                 Toast.makeText(activity, activity.getString(R.string.custom_gsi_added_toast, entry.name), Toast.LENGTH_LONG).show()
@@ -207,14 +230,46 @@ internal object CustomGsiDialogs {
         } else {
             activity.getString(R.string.custom_gsi_update_confirm_new, file.name, targetImage.name)
         }
+        val density = activity.resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+        val gap = (10 * density).toInt()
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, gap, pad, 0)
+        }
+        val msgView = TextView(activity).apply {
+            text = msg
+            setTextAppearance(R.style.OneOS_Text_Body)
+        }
+        container.addView(msgView)
+        val deviceLabel = TextView(activity).apply {
+            text = activity.getString(R.string.custom_gsi_device_label)
+            setTextAppearance(R.style.OneOS_Text_Caption)
+            setPadding(0, gap, 0, (4 * density).toInt())
+        }
+        container.addView(deviceLabel)
+        val allProfiles = Profiles.BUILT_IN.filter { it.enabled }.sortedBy { it.label }
+        val autoLabel = profile?.let { activity.getString(R.string.custom_gsi_device_auto, it.label) }
+            ?: activity.getString(R.string.custom_gsi_device_auto_unknown)
+        val deviceLabels = listOf(autoLabel) + allProfiles.map { "${it.label} (${it.modelPrefix}, ${it.socModel})" }
+        val deviceSpinner = Spinner(activity).apply {
+            adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, deviceLabels)
+            val savedId = existing?.let { CustomGsiStore.donorProfileOverride(it.id) }
+            val savedIdx = savedId?.let { id -> allProfiles.indexOfFirst { it.id == id } } ?: -1
+            if (savedIdx >= 0) setSelection(savedIdx + 1)
+        }
+        container.addView(deviceSpinner)
         AlertDialog.Builder(activity)
             .setTitle(activity.getString(R.string.custom_gsi_update_confirm_title, targetImage.name))
-            .setMessage(msg)
+            .setView(container)
             .setPositiveButton(R.string.custom_gsi_update_now) { _, _ ->
+                val devIdx = deviceSpinner.selectedItemPosition
+                val chosenId = if (devIdx > 0) allProfiles[devIdx - 1].id else null
+                val chosenProfile = if (devIdx > 0) allProfiles[devIdx - 1] else profile
                 val entry = if (existing != null && !existing.updatesBuiltIn) {
-                    CustomGsiStore.updateCustomGsiFile(activity, existing.id, file.uri, file.name, file.sizeBytes)
+                    CustomGsiStore.updateCustomGsiFile(activity, existing.id, file.uri, file.name, file.sizeBytes, donorProfileId = chosenId)
                 } else {
-                    CustomGsiStore.setBuiltInGsiUpdate(activity, targetImage, file.uri, file.name, file.sizeBytes, profile)
+                    CustomGsiStore.setBuiltInGsiUpdate(activity, targetImage, file.uri, file.name, file.sizeBytes, chosenProfile, donorProfileId = chosenId)
                 }
                 if (entry != null) {
                     onChanged()

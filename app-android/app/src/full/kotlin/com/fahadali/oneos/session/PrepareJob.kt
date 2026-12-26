@@ -959,15 +959,18 @@ object PrepareJob : BackgroundJob<PrepareJob.State>(State(), "oneos-prepare") {
             }
 
             // Re-match donor package set if detected SDK/family changed, then stage inheritable per-device fixes.
+            val donorProfile = CustomGsiStore.donorProfileOverride(initialEntry.id)
+                ?.let { Profiles.byId(it) }
+                ?: profile
             val matchedDonor = CustomGsiRegistry.selectDonorSet(
-                profile = profile,
+                profile = donorProfile,
                 family = detectedFamily,
                 guestSdk = detectedSdk,
                 hostSdk = check.facts.sdk,
                 existingBuiltInImageId = initialEntry.id.takeIf { initialEntry.updatesBuiltIn },
             )
             donorSet = matchedDonor
-            val donorFiles = runCatching { AppAssets.donorFiles(app, donorSet, profile.id, hotfix) }.getOrDefault(emptyList())
+            val donorFiles = runCatching { AppAssets.donorFiles(app, donorSet, donorProfile.id, hotfix) }.getOrDefault(emptyList())
                 .filter { df ->
                     df.name !in setManifest.keys &&
                         // Never stage OneOSPhoneInjection.apk if oneos-telephony.jar wasn't built for this GSI.

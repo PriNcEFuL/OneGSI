@@ -28,6 +28,9 @@ object CustomGsiStore {
     @Volatile
     private var familyOverrides: Map<String, String> = emptyMap()
 
+    @Volatile
+    private var donorProfileOverrides: Map<String, String> = emptyMap()
+
     private fun file(ctx: Context) = File(ctx.applicationContext.filesDir, FILE_NAME)
 
     fun load(ctx: Context) = synchronized(lock) {
@@ -35,6 +38,7 @@ object CustomGsiStore {
         if (!f.isFile) {
             CustomGsiRegistry.clear()
             familyOverrides = emptyMap()
+            donorProfileOverrides = emptyMap()
             return@synchronized
         }
         runCatching {
@@ -43,6 +47,7 @@ object CustomGsiStore {
             val arr = root.optJSONArray("entries") ?: JSONArray()
             val list = mutableListOf<CustomGsiEntry>()
             val overrides = linkedMapOf<String, String>()
+            val donorOverrides = linkedMapOf<String, String>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val id = o.getString("id")
@@ -58,6 +63,8 @@ object CustomGsiStore {
                 }
                 val ov = o.optString("familyOverride", "").takeIf { it.isNotBlank() }
                 if (ov != null) overrides[id] = ov
+                val dpov = o.optString("donorProfileId", "").takeIf { it.isNotBlank() }
+                if (dpov != null) donorOverrides[id] = dpov
                 list += CustomGsiEntry(
                     id = id,
                     setId = o.getString("setId"),
@@ -85,14 +92,21 @@ object CustomGsiStore {
                 )
             }
             familyOverrides = overrides
+            donorProfileOverrides = donorOverrides
             CustomGsiRegistry.replaceAll(list)
         }.onFailure {
             CustomGsiRegistry.clear()
             familyOverrides = emptyMap()
+            donorProfileOverrides = emptyMap()
         }
     }
 
-    private fun saveLocked(ctx: Context, entries: List<CustomGsiEntry>, overrides: Map<String, String>) {
+    private fun saveLocked(
+        ctx: Context,
+        entries: List<CustomGsiEntry>,
+        overrides: Map<String, String>,
+        donorOverrides: Map<String, String> = donorProfileOverrides,
+    ) {
         val arr = JSONArray()
         for (e in entries) {
             val filesObj = JSONObject()
@@ -123,6 +137,7 @@ object CustomGsiStore {
                     put("stagedFilesBytes", e.stagedFilesBytes)
                     put("addedAtEpochSec", e.addedAtEpochSec)
                     overrides[e.id]?.let { put("familyOverride", it) }
+                    donorOverrides[e.id]?.let { put("donorProfileId", it) }
                 },
             )
         }
@@ -141,10 +156,13 @@ object CustomGsiStore {
             throw t
         }
         familyOverrides = overrides.toMap()
+        donorProfileOverrides = donorOverrides.toMap()
         CustomGsiRegistry.replaceAll(entries)
     }
 
     fun familyOverride(id: String): String? = familyOverrides[id]
+
+    fun donorProfileOverride(id: String): String? = donorProfileOverrides[id]
 
     fun addCustomGsi(
         ctx: Context,
@@ -154,6 +172,7 @@ object CustomGsiStore {
         customTitle: String?,
         familyOverride: SystemFamily?,
         profile: PhoneProfile?,
+        donorProfileId: String? = null,
     ): CustomGsiEntry = synchronized(lock) {
         val safeName = fileName?.takeIf { it.isNotBlank() } ?: "custom-gsi.img"
         val slug = randomHex8()
@@ -191,7 +210,9 @@ object CustomGsiStore {
         val next = CustomGsiRegistry.allEntries() + entry
         val ov = familyOverrides.toMutableMap()
         if (familyOverride != null) ov[id] = familyOverride.name.lowercase(Locale.ROOT)
-        saveLocked(ctx, next, ov)
+        val dov = donorProfileOverrides.toMutableMap()
+        if (donorProfileId != null) dov[id] = donorProfileId else dov.remove(id)
+        saveLocked(ctx, next, ov, dov)
         SessionPrefs.setPicked(ctx, uri, safeName, sizeBytes)
         SessionPrefs.setSource(ctx, SessionPrefs.Source.GZ)
         entry
@@ -204,6 +225,7 @@ object CustomGsiStore {
         fileName: String?,
         sizeBytes: Long?,
         profile: PhoneProfile?,
+        donorProfileId: String? = null,
     ): CustomGsiEntry = synchronized(lock) {
         val safeName = fileName?.takeIf { it.isNotBlank() } ?: "${builtIn.id}-update.img"
         val shortHash = Hashes.sha256(builtIn.id.toByteArray(Charsets.UTF_8)).take(8)
@@ -243,7 +265,9 @@ object CustomGsiStore {
         )
         val next = CustomGsiRegistry.allEntries().filterNot { it.id == builtIn.id } + entry
         val ov = familyOverrides.toMutableMap().apply { put(builtIn.id, builtIn.family.name.lowercase(Locale.ROOT)) }
-        saveLocked(ctx, next, ov)
+        val dov = donorProfileOverrides.toMutableMap()
+        if (donorProfileId != null) dov[builtIn.id] = donorProfileId else dov.remove(builtIn.id)
+        saveLocked(ctx, next, ov, dov)
         SessionPrefs.setPicked(ctx, uri, safeName, sizeBytes)
         SessionPrefs.setSource(ctx, SessionPrefs.Source.GZ)
         entry
@@ -255,6 +279,7 @@ object CustomGsiStore {
         uri: Uri,
         fileName: String?,
         sizeBytes: Long?,
+        donorProfileId: String? = null,
     ): CustomGsiEntry? = synchronized(lock) {
         val old = CustomGsiRegistry.byImageId(entryId) ?: return@synchronized null
         val safeName = fileName?.takeIf { it.isNotBlank() } ?: old.sourceName
@@ -270,7 +295,9 @@ object CustomGsiStore {
             addedAtEpochSec = System.currentTimeMillis() / 1000L,
         )
         val next = CustomGsiRegistry.allEntries().map { if (it.id == entryId) updated else it }
-        saveLocked(ctx, next, familyOverrides)
+        val dov = donorProfileOverrides.toMutableMap()
+        if (donorProfileId != null) dov[entryId] = donorProfileId else dov.remove(entryId)
+        saveLocked(ctx, next, familyOverrides, dov)
         SessionPrefs.setPicked(ctx, uri, safeName, sizeBytes)
         SessionPrefs.setSource(ctx, SessionPrefs.Source.GZ)
         updated
@@ -279,13 +306,15 @@ object CustomGsiStore {
     fun resetBuiltInGsiUpdate(ctx: Context, builtInImageId: String) = synchronized(lock) {
         val next = CustomGsiRegistry.allEntries().filterNot { it.id == builtInImageId && it.updatesBuiltIn }
         val ov = familyOverrides.toMutableMap().apply { remove(builtInImageId) }
-        saveLocked(ctx, next, ov)
+        val dov = donorProfileOverrides.toMutableMap().apply { remove(builtInImageId) }
+        saveLocked(ctx, next, ov, dov)
     }
 
     fun removeCustomGsi(ctx: Context, customImageId: String) = synchronized(lock) {
         val next = CustomGsiRegistry.allEntries().filterNot { it.id == customImageId && !it.updatesBuiltIn }
         val ov = familyOverrides.toMutableMap().apply { remove(customImageId) }
-        saveLocked(ctx, next, ov)
+        val dov = donorProfileOverrides.toMutableMap().apply { remove(customImageId) }
+        saveLocked(ctx, next, ov, dov)
     }
 
     fun recordPreparedResult(
@@ -321,7 +350,9 @@ object CustomGsiStore {
             stagedFilesBytes = stagedFilesBytes.coerceAtLeast(350_000_000L),
         )
         val next = CustomGsiRegistry.allEntries().map { if (it.id == entryId) updated else it }
-        saveLocked(ctx, next, familyOverrides)
+        val dov = donorProfileOverrides.toMutableMap()
+        if (donorProfileId != null) dov[entryId] = donorProfileId else dov.remove(entryId)
+        saveLocked(ctx, next, familyOverrides, dov)
         updated
     }
 
