@@ -424,7 +424,7 @@ object SmaliSafetyPatches {
     fun applyInstalldCallersOnly(ws: DexJarWorkspace): Int {
         val stubType = "Landroid/os/IInstalld\$Stub;"
         val ownType = "Lcom/android/server/pm/OneOSInstalldProxy;"
-        val stubCallRe = Regex("""^(\s*invoke-static(?:/range)? \{[^}]*\}, )Landroid/os/IInstalld\$Stub;->asInterface\(Landroid/os/IBinder;\)Landroid/os/IInstalld;\s*$""")
+        val stubCallRe = Regex("""^(\s*invoke-static(?:/range)? \{[^}]*\}, )Landroid/os/IInstalld\${'$'}Stub;->asInterface\(Landroid/os/IBinder;\)Landroid/os/IInstalld;\s*$""")
         val candidates = ws.selectClasses(methodOwners = setOf(stubType))
         var total = 0
         for (type in candidates) {
@@ -839,7 +839,7 @@ object SmaliSafetyPatches {
 
         // Check nativeWipe is only reached through wipe().
         val directWipeRe = Regex("""^\s*invoke-\w+(?:/range)? \{[^}]*\}, L[\w/$]+;->nativeWipe\(""")
-        val nestWipeRe = Regex("""^\s*invoke-\w+(?:/range)? \{[^}]*\}, L[\w/$]+;->-\$\$Nest\$mnativeWipe\(""")
+        val nestWipeRe = Regex("""^\s*invoke-\w+(?:/range)? \{[^}]*\}, L[\w/$]+;->-\${'$'}\${'$'}Nest\${'$'}mnativeWipe\(""")
         for (type in pdbClasses) {
             var curMethod = ""
             for (line in ws.requireClass(type).split("\n")) {
@@ -1013,7 +1013,7 @@ object SmaliSafetyPatches {
         if (hits.size != 1) return
         val locM = Regex("""^    \.locals (\d+)$""", RegexOption.MULTILINE).find(body) ?: return
         if (locM.groupValues[1].toInt() < 3) return
-        val patchedBody = callRe.replaceFirst(body) { mr ->
+        val patchedBody = callRe.replaceFirstMatch(body) { mr ->
             "    :oneos_sp_try_start\n" +
                 mr.groupValues[1] +
                 "    :oneos_sp_try_end\n" +
@@ -1384,10 +1384,10 @@ object SmaliSafetyPatches {
         if (makeHits.size != 1 || bindHits.size != 1) {
             throw PatchRefusedException("guest_no_update_engine: unexpected mUpdateEngine usage (${makeHits.size}, ${bindHits.size})")
         }
-        var out = makeRe.replaceFirst(text) { mr ->
+        var out = makeRe.replaceFirstMatch(text) { mr ->
             "${mr.groupValues[1]}const/4 ${mr.groupValues[2]}, 0x0\n${mr.groupValues[3]}iput-object ${mr.groupValues[2]}, p0, $field\n"
         }
-        out = bindRe.replaceFirst(out) { mr ->
+        out = bindRe.replaceFirstMatch(out) { mr ->
             val ind = mr.groupValues[1]
             val reg = mr.groupValues[2]
             "${ind}iget-object $reg, p0, $field\n${ind}if-eqz $reg, :oneos_no_update_engine\n${mr.groupValues[3]}${ind}:oneos_no_update_engine\n"

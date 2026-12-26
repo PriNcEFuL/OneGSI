@@ -17,7 +17,7 @@ import com.android.tools.smali.dexlib2.writer.io.FileDataStore
 import com.android.tools.smali.dexlib2.writer.pool.DexPool
 import com.android.tools.smali.smali.Smali
 import com.android.tools.smali.smali.SmaliOptions
-import com.android.tools.smali.util.BaksmaliWriter
+import com.android.tools.smali.baksmali.formatter.BaksmaliWriter
 import com.android.tools.smali.util.ExceptionWithContext
 import java.io.BufferedWriter
 import java.io.File
@@ -659,3 +659,6 @@ object DexSafetyVerifier {
         return totalClasses
     }
 }
+
+internal fun Regex.replaceFirstMatch(input: String, transform: (MatchResult) -> String): String =
+    find(input)?.let { input.replaceRange(it.range, transform(it)) } ?: input

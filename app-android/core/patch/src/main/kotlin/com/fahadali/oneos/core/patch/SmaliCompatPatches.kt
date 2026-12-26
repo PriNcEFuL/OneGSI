@@ -102,11 +102,11 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
         if (s.contains(":oneos_bl_hwc_auto") || !s.contains("canSetBrightnessViaHwc")) return
         val a = "Lcom/android/server/display/LocalDisplayAdapter\$BacklightAdapter;"
         val forcedRe = Regex(
-            """(    invoke-virtual \{v\d+, v\d+\}, ${Regex.escape(a)}->setForceSurfaceControl\(Z\)V\n)\n(?:    \.line \d+\n)?    iget-object (v\d+), p0, Lcom/android/server/display/LocalDisplayAdapter\$LocalDisplayDevice;->mBacklightAdapter:${Regex.escape(a)}\n\n    const/4 (v\d+), 0x1\n\n    invoke-virtual \{\2, \3\}, ${Regex.escape(a)}->setForceSurfaceControl\(Z\)V\n""",
+            """(    invoke-virtual \{v\d+, v\d+\}, ${Regex.escape(a)}->setForceSurfaceControl\(Z\)V\n)\n(?:    \.line \d+\n)?    iget-object (v\d+), p0, Lcom/android/server/display/LocalDisplayAdapter\${'$'}LocalDisplayDevice;->mBacklightAdapter:${Regex.escape(a)}\n\n    const/4 (v\d+), 0x1\n\n    invoke-virtual \{\2, \3\}, ${Regex.escape(a)}->setForceSurfaceControl\(Z\)V\n""",
         )
         val hits = forcedRe.findAll(s).toList()
         if (hits.size == 1) {
-            val patched = forcedRe.replaceFirst(s) { mr ->
+            val patched = forcedRe.replaceFirstMatch(s) { mr ->
                 val adapter = mr.groupValues[2]
                 val flag = mr.groupValues[3]
                 mr.groupValues[1] +
@@ -135,7 +135,7 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
             """(    invoke-static \{\}, Landroid/os/FactoryTest;->isFactoryBinary\(\)Z\n\n    move-result (v\d+)\n\n)    if-nez \2, (:cond_\w+)\n(\n    const-string(?:/jumbo)? \2, "StartKnoxGuard"\n)""",
         )
         if (pat.findAll(text).count() == 1) {
-            ws.updateClass(ssType, pat.replaceFirst(text) { mr ->
+            ws.updateClass(ssType, pat.replaceFirstMatch(text) { mr ->
                 "${mr.groupValues[1]}    # OneOS: KnoxGuard 3.0 not started in guest\n    goto ${mr.groupValues[3]}\n${mr.groupValues[4]}"
             })
         }
@@ -494,7 +494,7 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
         ws.readClass(mwType)?.let { src ->
             val mwRe = Regex("""(    const-string(?:/jumbo)? (v\d+), "vivo\.software\.multiwindow\.newadvanced"\n(?:\n|    \.line \d+\n)*    invoke-static \{\2\}, Landroid/util/FtFeature;->isFeatureSupport\(Ljava/lang/String;\)Z\n(?:\n|    \.line \d+\n)*)    move-result (v\d+)\n""")
             if (mwRe.containsMatchIn(src)) {
-                ws.updateClass(mwType, mwRe.replaceFirst(src) { mr -> "${mr.groupValues[1]}    const/4 ${mr.groupValues[3]}, 0x1\n" })
+                ws.updateClass(mwType, mwRe.replaceFirstMatch(src) { mr -> "${mr.groupValues[1]}    const/4 ${mr.groupValues[3]}, 0x1\n" })
             }
         }
     }
@@ -936,7 +936,7 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
         if (nloc < 4 && nloc + 3 + 5 > 16) return
         val regs = if (nloc >= 4) Triple("v1", "v2", "v3") else Triple("v$nloc", "v${nloc + 1}", "v${nloc + 2}")
         val callRe = Regex(
-            """^(\s*)invoke-virtual \{p0, (\w+)\}, Lcom/android/ims/internal/IImsCallSession\$Stub;->setListener\(Landroid/telephony/ims/aidl/IImsCallSessionListener;\)V\n((?:\s*\.line \d+\n|\s*\n)*)(\s*invoke-virtual \{(\w+)\}, Landroid/os/Parcel;->writeNoException\(\)V\n(?:\s*\.line \d+\n|\s*\n)*\s*goto(?:/16|/32)? :(\w+)\n)""",
+            """^(\s*)invoke-virtual \{p0, (\w+)\}, Lcom/android/ims/internal/IImsCallSession\${'$'}Stub;->setListener\(Landroid/telephony/ims/aidl/IImsCallSessionListener;\)V\n((?:\s*\.line \d+\n|\s*\n)*)(\s*invoke-virtual \{(\w+)\}, Landroid/os/Parcel;->writeNoException\(\)V\n(?:\s*\.line \d+\n|\s*\n)*\s*goto(?:/16|/32)? :(\w+)\n)""",
             RegexOption.MULTILINE,
         )
         val c = callRe.find(body) ?: return
@@ -969,7 +969,7 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
         val type = "Landroid/hardware/camera2/utils/SurfaceUtils;"
         val s = ws.readClass(type) ?: return
         val pat = Regex("""(invoke-interface \{p0\}, Ljava/util/Collection;->size\(\)I\n\s*move-result (v\d+)\n\s*const/4 (v\d+), )0x2(\n\s*if-gt \2, \3, :cond_\w+)""")
-        val rep = pat.replaceFirst(s, """$10x4$4""")
+        val rep = pat.replaceFirstMatch(s) { mr -> "${mr.groupValues[1]}0x4${mr.groupValues[4]}" }
         if (rep != s) ws.updateClass(type, rep)
     }
 
@@ -999,7 +999,7 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
                 val body = text.substring(start, end)
                 val global = "Landroid/hardware/camera2/CameraManager\$CameraManagerGlobal"
                 val addRe = Regex(
-                    """(    invoke-static \{(v\d+)\}, ${Regex.escape(global)}\$DeviceCameraInfo;->-\$\$Nest\$fgetmCameraId\(${Regex.escape(global)}\$DeviceCameraInfo;\)Ljava/lang/String;\n\n    move-result-object (v\d+)\n\n)(    invoke-interface \{v\d+, \3\}, Ljava/util/List;->add\(Ljava/lang/Object;\)Z\n)(\n(?:    \.(?:line|local|end local|restart local) [^\n]*\n)*    :(cond_\d+)\n)""",
+                    """(    invoke-static \{(v\d+)\}, ${Regex.escape(global)}\${'$'}DeviceCameraInfo;->-\${'$'}\${'$'}Nest\${'$'}fgetmCameraId\(${Regex.escape(global)}\${'$'}DeviceCameraInfo;\)Ljava/lang/String;\n\n    move-result-object (v\d+)\n\n)(    invoke-interface \{v\d+, \3\}, Ljava/util/List;->add\(Ljava/lang/Object;\)Z\n)(\n(?:    \.(?:line|local|end local|restart local) [^\n]*\n)*    :(cond_\d+)\n)""",
                 )
                 val m = addRe.find(body)
                 val locM = Regex("""\.locals (\d+)""").find(body)
