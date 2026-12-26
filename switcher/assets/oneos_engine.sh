@@ -84,5 +84,5 @@ APP_PROC=/system/bin/app_process64
 [ -x "$APP_PROC" ] || APP_PROC=/system/bin/app_process
 [ -x "$APP_PROC" ] || { echo "@@FAILED app_process64 not found"; exit 4; }
 
-CLASSPATH="$APK_PATH" "$APP_PROC" /system/bin com.fahadali.oneos.engine.GsiPatchEngineCli \
+CLASSPATH="$APK_PATH" "$APP_PROC" -Xms64m -Xmx768m /system/bin com.fahadali.oneos.engine.GsiPatchEngineCli \
     "$MNT" "$OUT" "$WORK" "$HOST_SDK" "$HOST_ONEUI" "$FAMILY_OVERRIDE"

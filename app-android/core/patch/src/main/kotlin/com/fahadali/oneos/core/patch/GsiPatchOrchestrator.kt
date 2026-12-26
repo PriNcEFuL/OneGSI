@@ -73,18 +73,22 @@ object GsiPatchOrchestrator {
         NativeBinaryPatcher.patchSurfaceFlingerIfNeeded(mntRoot, inspection, outDir)
         NativeBinaryPatcher.patchPinnedVendorLibsIfMatched(mntRoot, outDir)
 
-        onProgress(45, "Patching services.jar with OneOS safety guards")
+        onProgress(45, "Patching services.jar: opening DEX")
         val servicesJar = File(mntRoot, "system/framework/services.jar")
         val servicesWs = DexJarWorkspace.open(servicesJar)
+        onProgress(46, "Patching services.jar: vold & storage guards")
         SmaliSafetyPatches.applyVoldKeys(servicesWs)
         SmaliSafetyPatches.applyStorageGuards(servicesWs, isMainServicesJar = true)
+        onProgress(48, "Patching services.jar: installd & netd ABI guards")
         SmaliSafetyPatches.applyInstalldAbi(servicesWs)
         SmaliSafetyPatches.applyOemNetdAbi(servicesWs)
+        onProgress(50, "Patching services.jar: power, sysrq, weaver & biometric guards")
         SmaliSafetyPatches.applyPowerGuards(servicesWs)
         SmaliSafetyPatches.applyNoSysRqCrash(servicesWs, required = true)
         SmaliSafetyPatches.applyNoWeaver(servicesWs)
         SmaliSafetyPatches.applyNoBiometricCleanup(servicesWs)
         SmaliSafetyPatches.applyNoGatekeeper(servicesWs)
+        onProgress(52, "Patching services.jar: pdb, apexd & app-id guards")
         SmaliSafetyPatches.applyPdbGuards(servicesWs)
         SmaliSafetyPatches.applySpMigrationTolerant(servicesWs)
         SmaliSafetyPatches.applyNoApexInstalls(servicesWs)
@@ -102,6 +106,7 @@ object GsiPatchOrchestrator {
         if (voldGvld) {
             SmaliSafetyPatches.applyOwnVold(servicesWs, checkNoWipeCall = true)
         }
+        onProgress(55, "Patching services.jar: device & OEM compatibility")
         SmaliCompatPatches.applyDisplayModeSpecs(servicesWs)
         SmaliCompatPatches.applyColorOsBrightnessAuto(servicesWs)
         SmaliCompatPatches.applySamsungNoKnoxGuard30(servicesWs)
@@ -114,6 +119,7 @@ object GsiPatchOrchestrator {
         if (inspection.hasVivoServices) {
             SmaliCompatPatches.applyVivoMainServicesHooks(servicesWs)
         }
+        onProgress(58, "Patching services.jar: reassembling & verifying DEX")
         servicesWs.writePatchedJar(
             File(outDir, "services_patched.jar"),
             File(workDir, "services"),

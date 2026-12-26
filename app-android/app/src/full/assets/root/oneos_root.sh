@@ -3612,8 +3612,7 @@ do_custom_engine() {
     _erc=$?
     if [ "$_erc" -ne 0 ]; then
         "$BB" nsenter -t 1 -m -- /system/bin/sh "$STAGE/oneos_engine.sh" --clean-out "$STAGE" </dev/null >/dev/null 2>&1 || true
-        [ "$_erc" -eq 2 ] && refuse "patch engine refused this GSI image (see error above)"
-        die "patch engine failed (exit $_erc)"
+        exit "$_erc"
     fi
     ENG_OUT="$STAGE/incoming/engine_out"
     [ -d "$ENG_OUT" ] && [ ! -L "$ENG_OUT" ] || die "patch engine left no output directory"
