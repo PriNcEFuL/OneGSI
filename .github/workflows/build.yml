@@ -29,19 +29,22 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK platforms and build-tools
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
-          if ! sdkmanager "platforms;android-37"; then
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          if ! "$SDKMANAGER" "platforms;android-37"; then
             echo "Retrying platforms;android-37 with --channel=3..."
-            sdkmanager --channel=3 --list | grep -i "platforms;android-37" || true
-            PKG=$(sdkmanager --channel=3 --list | awk '/platforms;android-37/{print $1; exit}')
+            "$SDKMANAGER" --channel=3 --list | grep -i "platforms;android-37" || true
+            PKG=$("$SDKMANAGER" --channel=3 --list | awk '/platforms;android-37/{print $1; exit}')
             if [ -n "$PKG" ]; then
-              sdkmanager --channel=3 "$PKG"
+              "$SDKMANAGER" --channel=3 "$PKG"
             else
               echo "::error::Could not find Android API 37 platform package"
               exit 1
