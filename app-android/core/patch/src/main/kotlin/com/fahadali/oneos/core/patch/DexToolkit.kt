@@ -613,7 +613,7 @@ object DexSafetyVerifier {
                             if (checkStructure && op in MOVE_RESULT_OPCODES && !prevProducesResult) {
                                 violations += "${jarFile.name}!${entry.name}: ${cls.type}->${method.name} has orphan ${op.name}"
                             }
-                            prevProducesResult = op.name.startsWith("INVOKE_") || op.name.startsWith("FILLED_NEW_ARRAY")
+                            prevProducesResult = op.name.startsWith("invoke-") || op.name.startsWith("filled-new-array")
 
                             if (checkForbiddenGuards && !isAidlSelf && insn is ReferenceInstruction && insn.referenceType == ReferenceType.METHOD) {
                                 val mr = insn.reference as MethodReference
