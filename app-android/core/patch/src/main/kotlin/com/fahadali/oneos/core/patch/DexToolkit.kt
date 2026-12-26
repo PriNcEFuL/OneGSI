@@ -451,11 +451,35 @@ class DexJarWorkspace private constructor(
                 val opcodes = Opcodes.forDexVersion(ver.coerceAtMost(40))
                 return listOf(raw to DexBackedDexFile(opcodes, raw))
             }
-            // DEX v041 container: try DexFileFactory's multi-dex container loader via temp file or walk offsets.
+            // DEX v041 container: walk each concatenated section directly by file_size (offset 0x20),
+            // because dexlib2's loadDexContainer can drop trailing sections in a v041 container.
+            val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+            val opcodes = Opcodes.forDexVersion(40)
+            val sections = mutableListOf<Pair<ByteArray, DexBackedDexFile>>()
+            var off = 0
+            while (off + 112 <= raw.size) {
+                if (raw[off] != 'd'.code.toByte() || raw[off + 1] != 'e'.code.toByte() ||
+                    raw[off + 2] != 'x'.code.toByte() || raw[off + 3] != '\n'.code.toByte()
+                ) {
+                    break
+                }
+                val fileSize = buf.getInt(off + 32)
+                if (fileSize < 112 || off + fileSize > raw.size) {
+                    break
+                }
+                val slice = raw.copyOfRange(off, off + fileSize)
+                sections += slice to DexBackedDexFile(opcodes, slice)
+                val next = off + fileSize
+                off = if (next % 4 == 0) next else next + (4 - next % 4)
+            }
+            if (sections.isNotEmpty()) {
+                return sections
+            }
+            // Fallback to DexFileFactory if header layout was unexpected.
             val tmp = File.createTempFile("oneos_dex41_", ".dex")
             try {
                 tmp.writeBytes(raw)
-                val container = DexFileFactory.loadDexContainer(tmp, Opcodes.forDexVersion(40))
+                val container = DexFileFactory.loadDexContainer(tmp, opcodes)
                 val names = container.dexEntryNames
                 if (names.isEmpty()) throw PatchRefusedException("Empty DEX v041 container")
                 return names.map { name ->
@@ -463,8 +487,8 @@ class DexJarWorkspace private constructor(
                         ?: throw PatchRefusedException("Missing DEX v041 container entry $name")
                     val dex = entry.dexFile as? DexBackedDexFile
                         ?: throw PatchRefusedException("Unexpected DEX v041 entry type")
-                    nullBytesPlaceholder(raw, names.size) to dex
-                }.map { (_, dex) -> ByteArray(0) to dex }
+                    ByteArray(0) to dex
+                }
             } finally {
                 tmp.delete()
             }
