@@ -350,9 +350,7 @@ object CustomGsiStore {
             stagedFilesBytes = stagedFilesBytes.coerceAtLeast(350_000_000L),
         )
         val next = CustomGsiRegistry.allEntries().map { if (it.id == entryId) updated else it }
-        val dov = donorProfileOverrides.toMutableMap()
-        if (donorProfileId != null) dov[entryId] = donorProfileId else dov.remove(entryId)
-        saveLocked(ctx, next, familyOverrides, dov)
+        saveLocked(ctx, next, familyOverrides)
         updated
     }
 
