@@ -2,6 +2,7 @@ package com.fahadali.oneos.session
 
 import android.content.Context
 import com.fahadali.oneos.BuildConfig
+import com.fahadali.oneos.core.model.CustomGsiRegistry
 import com.fahadali.oneos.core.model.Hashes
 import com.fahadali.oneos.core.model.Hotfix
 import com.fahadali.oneos.core.model.Hotfixes
@@ -224,9 +225,41 @@ object AppAssets {
     /** `RUNTIME_CODES="<the comment line>"` in oneos_root.sh. */
     private val RUNTIME_CODES = Regex("^RUNTIME_CODES=\"(.*)\"$")
 
+    /** Session scripts and host_installd.txt for a custom GSI of [guestSdk]. */
+    fun scriptStagedFiles(ctx: Context, guestSdk: Int, profile: String, hotfix: Hotfix? = HotfixStore.current(ctx, profile)): List<Staged> {
+        val apkScripts = list(ctx, Hotfixes.SCRIPTS)
+        val scripts = applyFix(Hotfixes.SCRIPTS, apkScripts, hotfix)
+        if (scripts.keys != RootScript.SCRIPTS.toSet() + INSTALLD_A16) throw Broken("the app's script list is not ${RootScript.SCRIPTS}")
+        val size = sizes(ctx)
+        val fixed = HashMap<String, Long>()
+        if (hotfix != null && scripts !== apkScripts) {
+            hotfix.scripts?.files?.values?.forEach { fixed[it.sha256] = it.bytes }
+        }
+        val installd = scripts.getValue(InstalldExpected.assetName(guestSdk))
+        return RootScript.SCRIPTS.map { name ->
+            val sha = if (name == "host_installd.txt") installd else scripts.getValue(name)
+            val fix = fixed[sha]
+            val b = fix ?: size[sha] ?: throw Broken("$name has no size in the app's index")
+            Staged(name, sha, b, null, if (fix != null) hotfix!!.sources else emptyList())
+        }
+    }
+
+    /** Inheritable per-device addon files from a built-in donor [PackageSet] (RROs, OneOSGuest.apk, samcam*.tar, relays). */
+    fun donorFiles(ctx: Context, donorSet: PackageSet, profile: String, hotfix: Hotfix? = HotfixStore.current(ctx, profile)): List<Staged> {
+        val keepNames = CustomGsiRegistry.inheritableDonorFiles(donorSet).map { it.name }.toSet()
+        return files(ctx, donorSet, profile, hotfix).filter { it.name in keepNames }
+    }
+
     /** Compare the stage with the selected channel snapshot, including its exact payload hashes. */
-    fun expectedStageHashes(ctx: Context, set: PackageSet, profile: String, hotfix: Hotfix? = HotfixStore.current(ctx, profile)): Map<String, String> =
-        files(ctx, set, profile, hotfix).associate { it.name to it.sha256 } + ("bin/oneos_root.sh" to BuildConfig.ROOT_SCRIPT_SHA256)
+    fun expectedStageHashes(ctx: Context, set: PackageSet, profile: String, hotfix: Hotfix? = HotfixStore.current(ctx, profile)): Map<String, String> {
+        val custom = CustomGsiRegistry.bySetId(set.id)
+        if (custom != null) {
+            if (custom.stagedFiles.isEmpty()) return emptyMap()
+            val scripts = scriptStagedFiles(ctx, custom.sdk, profile, hotfix).associate { it.name to it.sha256 }
+            return scripts + custom.stagedFiles + ("bin/oneos_root.sh" to BuildConfig.ROOT_SCRIPT_SHA256)
+        }
+        return files(ctx, set, profile, hotfix).associate { it.name to it.sha256 } + ("bin/oneos_root.sh" to BuildConfig.ROOT_SCRIPT_SHA256)
+    }
 
     /**
      * sha256 -> the sources of every set file the APK does not carry (0.4.41: one Drive id; empty in a packed

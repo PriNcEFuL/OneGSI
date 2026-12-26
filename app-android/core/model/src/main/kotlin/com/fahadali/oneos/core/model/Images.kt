@@ -838,7 +838,9 @@ object Images {
 
     val ALL: List<ImageRef> = listOf(FIND_N6, FIND_X9U_IN_1105, PIXEL_YOGI, PIXEL_KODIAK, PIXEL_KOMODO, INFINITYX, HYPEROS_LHASA, HYPEROS_HONGKONG, NOTHING_METROID, NOTHING_ASTEROIDS, OXYGEN16, OXYGEN17_PAD, ORIGINOS7, LINEAGE24, ONEUI95, PIXELOS_ONYX, EVOX_GARNET, ANDROID18_GSI, PIXEL18_PANTHER, HELLOUI17)
 
-    fun byId(id: String, images: List<ImageRef> = ALL): ImageRef? = images.firstOrNull { it.id == id }
+    fun activeAll(): List<ImageRef> = CustomGsiRegistry.activeImages(ALL)
+
+    fun byId(id: String, images: List<ImageRef> = activeAll()): ImageRef? = images.firstOrNull { it.id == id }
 
     /**
      * Images earlier builds took and this one no longer sets up, for their
@@ -855,13 +857,13 @@ object Images {
     )
 
     /** "Find N6", a retired image's name, or the id itself when no build knew it. */
-    fun shortName(id: String, images: List<ImageRef> = ALL, retired: List<RetiredImage> = RETIRED): String =
+    fun shortName(id: String, images: List<ImageRef> = activeAll(), retired: List<RetiredImage> = RETIRED): String =
         byId(id, images)?.shortName ?: retired.firstOrNull { it.id == id }?.shortName ?: id
 
     /** The image whose .gz has exactly this size (`OpenableColumns.SIZE`). */
-    fun byGzSize(bytes: Long, images: List<ImageRef> = ALL): ImageRef? = images.firstOrNull { it.gzBytes == bytes }
+    fun byGzSize(bytes: Long, images: List<ImageRef> = activeAll()): ImageRef? = images.firstOrNull { it.gzBytes == bytes }
 
-    fun byRawSize(bytes: Long, images: List<ImageRef> = ALL): ImageRef? = images.firstOrNull { it.rawBytes == bytes }
+    fun byRawSize(bytes: Long, images: List<ImageRef> = activeAll()): ImageRef? = images.firstOrNull { it.rawBytes == bytes }
 
     /**
      * `{system}` in a plain text: [image]'s name ("ColorOS 17", "Pixel 11
@@ -869,7 +871,7 @@ object Images {
      * name, so the two are never confused ("ColorOS 17 · Find N6 global build"); "the
      * other system" when no image is known.
      */
-    fun systemName(image: ImageRef?, profile: PhoneProfile? = null, images: List<ImageRef> = ALL): String {
+    fun systemName(image: ImageRef?, profile: PhoneProfile? = null, images: List<ImageRef> = activeAll()): String {
         if (image == null) return OTHER_SYSTEM
         val twin = profile?.images(images).orEmpty().any { it.id != image.id && it.name == image.name }
         return if (twin) image.nameWithVariant else image.name
@@ -949,7 +951,7 @@ object ImageIdentifier {
     const val R_RAW_DAMAGED = "raw-damaged"
 
     /** "Z Fold (F8U) takes the Find N6 image (….gz) or the Pixel 11 Fold image (….gz)". */
-    fun accepts(profile: PhoneProfile?, images: List<ImageRef> = Images.ALL): String {
+    fun accepts(profile: PhoneProfile?, images: List<ImageRef> = Images.activeAll()): String {
         val want = profile?.images(images).orEmpty()
         return if (profile != null && want.isNotEmpty()) {
             "${profile.label} takes " + want.joinToString(" or ") { "the ${it.shortName} image (${it.gzName})" }
@@ -961,7 +963,7 @@ object ImageIdentifier {
     fun identify(
         check: ImageFileCheck,
         profile: PhoneProfile?,
-        images: List<ImageRef> = Images.ALL,
+        images: List<ImageRef> = Images.activeAll(),
         retiredImages: List<RetiredImage> = Images.RETIRED,
     ): ImageIdentity {
         val name = check.displayName?.takeIf { it.isNotBlank() }?.let { "'${it.take(120)}'" } ?: "This file"
@@ -1048,7 +1050,7 @@ object ImageIdentifier {
     fun identifyStaged(
         raw: StagedRaw,
         profile: PhoneProfile?,
-        images: List<ImageRef> = Images.ALL,
+        images: List<ImageRef> = Images.activeAll(),
         retiredImages: List<RetiredImage> = Images.RETIRED,
     ): ImageIdentity {
         val wantText = accepts(profile, images)

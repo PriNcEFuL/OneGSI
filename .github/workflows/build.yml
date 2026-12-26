@@ -1,0 +1,171 @@
+name: Build OneOS Custom GSI
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install shell and verification tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dash busybox-static python3
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platforms and build-tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          if ! sdkmanager "platforms;android-37"; then
+            echo "Retrying platforms;android-37 with --channel=3..."
+            sdkmanager --channel=3 --list | grep -i "platforms;android-37" || true
+            PKG=$(sdkmanager --channel=3 --list | awk '/platforms;android-37/{print $1; exit}')
+            if [ -n "$PKG" ]; then
+              sdkmanager --channel=3 "$PKG"
+            else
+              echo "::error::Could not find Android API 37 platform package"
+              exit 1
+            fi
+          fi
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure release signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ONEOS_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ONEOS_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ONEOS_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ONEOS_KEY_PASSWORD }}
+        run: |
+          mkdir -p "$HOME/.oneos-release"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$HOME/.oneos-release/release.jks"
+            STORE_PASS="$KEYSTORE_PASS"
+            ALIAS="${KEY_ALIAS:-oneos}"
+            PASS="${KEY_PASS:-$KEYSTORE_PASS}"
+          else
+            STORE_PASS="oneos-fork-build"
+            ALIAS="oneos-fork"
+            PASS="oneos-fork-build"
+            keytool -genkeypair -v \
+              -keystore "$HOME/.oneos-release/release.jks" \
+              -storetype PKCS12 \
+              -alias "$ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$STORE_PASS" \
+              -keypass "$PASS" \
+              -dname "CN=OneOS Custom GSI Fork, O=PriNcEFuL, C=US"
+          fi
+          cat > "$HOME/.oneos-release/keystore.properties" <<EOF
+          storeFile=$HOME/.oneos-release/release.jks
+          storePassword=$STORE_PASS
+          keyAlias=$ALIAS
+          keyPassword=$PASS
+          EOF
+
+      - name: Ensure executable scripts
+        run: |
+          chmod +x scripts/build-guest-manager.sh app-android/gradlew
+
+      - name: Build and stage signed guest manager
+        run: |
+          ./scripts/build-guest-manager.sh release
+
+      - name: Run unit tests
+        working-directory: app-android
+        run: |
+          ./gradlew test --stacktrace
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: app-android/**/build/reports/tests/**
+          if-no-files-found: ignore
+
+      - name: Build APKs and run staging checks
+        working-directory: app-android
+        run: |
+          ./gradlew assembleFullRelease assembleFullDebug assembleProbeRelease --stacktrace
+
+      - name: Package dist artifacts and update.json
+        run: |
+          mkdir -p dist
+          FULL_REL=$(ls app-android/app/build/outputs/apk/full/release/*.apk | head -n 1)
+          FULL_DBG=$(ls app-android/app/build/outputs/apk/full/debug/*.apk | head -n 1)
+          PROBE_REL=$(ls app-android/app/build/outputs/apk/probe/release/*.apk | head -n 1)
+          cp "$FULL_REL" "dist/OneOS-0.5.79.apk"
+          cp "$FULL_REL" "dist/OneOS-0.5.79-custom-gsi.apk"
+          cp "$FULL_DBG" "dist/OneOS-0.5.79-custom-gsi-debug.apk"
+          cp "$PROBE_REL" "dist/OneOS-Probe-0.5.79.apk"
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          apk = pathlib.Path("dist/OneOS-0.5.79.apk")
+          data = apk.read_bytes()
+          meta = {
+              "versionCode": 223,
+              "versionName": "0.5.79",
+              "bytes": len(data),
+              "sha256": hashlib.sha256(data).hexdigest(),
+              "apk": "https://github.com/PriNcEFuL/OneOS/releases/download/v0.5.79/OneOS-0.5.79.apk",
+              "notes": "Custom GSI import and in-place updates with OneOS per-device fixes.",
+              "systems": "*",
+          }
+          pathlib.Path("dist/update.json").write_text(json.dumps(meta, indent=2) + "\n")
+          PY
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+          cat dist/update.json
+
+      - name: Upload built APKs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OneOS-CustomGSI-APKs
+          path: dist/
+
+      - name: Publish GitHub Release v0.5.79
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.5.79
+          name: OneOS 0.5.79 (Custom GSI Fork)
+          body: |
+            Built from source via GitHub Actions on `PriNcEFuL/OneOS`.
+
+            **What's included:**
+            - Custom GSI import (`.img`, `.img.gz`, `.img.xz`, `.zip`, raw or Android Sparse v1.0, ext4 or EROFS)
+            - In-place GSI updates keeping `/data`, apps, accounts, settings, and guest root modules
+            - Full OneOS per-device fixes, donor `PackageSet` static RROs, Samsung Camera kits, and `HotfixStore` support
+
+            **Assets:**
+            - `OneOS-0.5.79.apk` / `OneOS-0.5.79-custom-gsi.apk` — signed full release build
+            - `OneOS-0.5.79-custom-gsi-debug.apk` — full debug build
+            - `OneOS-Probe-0.5.79.apk` — signed read-only probe build
+            - `SHA256SUMS.txt` & `update.json`
+          files: dist/*
+          make_latest: "true"

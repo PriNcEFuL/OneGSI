@@ -76,9 +76,10 @@ object Experimental {
                 (image.id == Images.ID_HYPEROS_HONGKONG && setId == PackageSets.ID_HYPER_HK_A16) ||
                 (image.id == Images.ID_ORIGINOS7 && setId == PackageSets.ID_ORIGINOS_A16) ||
                 (image.id == Images.ID_OXYGEN17_PAD && setId == PackageSets.ID_OXYGEN17_PAD) ||
-                (setId != null && AOSP_A16_SETS[image.id] == setId))
+                (setId != null && AOSP_A16_SETS[image.id] == setId) ||
+                (setId != null && CustomGsiRegistry.isA17OnA16Set(setId)))
 
     /** [profile] offers One UI 9.5 to this SDK [hostSdk] phone in a build with [on] (no system chosen yet). */
-    fun a17OnA16Offered(hostSdk: Int, profile: PhoneProfile?, on: Boolean = a17OnA16, images: List<ImageRef> = Images.ALL): Boolean =
+    fun a17OnA16Offered(hostSdk: Int, profile: PhoneProfile?, on: Boolean = a17OnA16, images: List<ImageRef> = Images.activeAll()): Boolean =
         profile != null && profile.choices.any { a17OnA16Pair(hostSdk, Images.byId(it.imageId, images), on, it.packageSetId) }
 }

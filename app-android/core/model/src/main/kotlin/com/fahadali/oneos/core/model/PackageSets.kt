@@ -1421,7 +1421,9 @@ object PackageSets {
 
     val ALL: List<PackageSet> = listOf(N6_GLOBAL_F8, N6_F8U, X9U_IN_1105_SULTRA, PIXEL_F8U, PIXEL_SULTRA, PIXEL_F8, PIXEL9_SULTRA, INFINITYX, HYPER_F8U, HYPER_HK, NOTHING_F8U, NOTHING_A, OXYGEN16, OXYGEN17_PAD, ORIGINOS, LINEAGE, ONEUI95, ONEUI95_F8, ONEUI95_A16, X9U_IN_1105_A16, NOTHING_A_A16, PIXELOS, EVOX, ANDROID18, PIXEL18, EVOX_A16, PIXEL18_A16, LINEAGE_A16, PIXELOS_A16, INFINITYX_A16, HYPER_HK_A16, ORIGINOS_A16, HELLOUI17)
 
-    fun byId(id: String, sets: List<PackageSet> = ALL): PackageSet? = sets.firstOrNull { it.id == id }
+    fun activeAll(): List<PackageSet> = CustomGsiRegistry.activePackageSets(ALL)
+
+    fun byId(id: String, sets: List<PackageSet> = activeAll()): PackageSet? = sets.firstOrNull { it.id == id }
 }
 
 /**

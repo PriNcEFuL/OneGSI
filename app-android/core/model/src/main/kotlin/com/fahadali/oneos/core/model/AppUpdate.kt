@@ -35,6 +35,8 @@ data class AppUpdate(
     companion object {
         const val URL = "https://github.com/fahadalijaved/OneOS/releases/latest/download/update.json"
         const val APK_PREFIX = "https://github.com/fahadalijaved/OneOS/releases/download/"
+        const val FORK_URL = "https://github.com/PriNcEFuL/OneOS/releases/latest/download/update.json"
+        const val FORK_APK_PREFIX = "https://github.com/PriNcEFuL/OneOS/releases/download/"
 
         /**
          * The team's test channel (Debug settings): an update.json in the owner's own Drive, outside
@@ -71,7 +73,7 @@ data class AppUpdate(
          * The update [text] names, or why it is not one (a flat JSON object, these five keys).
          * [test]: the test channel's, whose APK may also be a file in the owner's Drive.
          */
-        fun parse(text: String, test: Boolean = false): Result<AppUpdate> = runCatching {
+        fun parse(text: String, test: Boolean = false, apkPrefix: String = APK_PREFIX): Result<AppUpdate> = runCatching {
             if (text.length > 4096) error("update.json is too long")
             fun raw(key: String): String =
                 Regex("\"" + key + "\"\\s*:\\s*(\"[^\"\\\\]*\"|[0-9]+)").findAll(text).toList().let {
@@ -92,7 +94,7 @@ data class AppUpdate(
             val sha = str("sha256")
             if (code !in 1..Int.MAX_VALUE.toLong()) error("versionCode $code")
             if (!NAME.matches(name)) error("versionName '$name'")
-            val release = apk.startsWith(APK_PREFIX) && APK_PATH.matches(apk.removePrefix(APK_PREFIX))
+            val release = apk.startsWith(apkPrefix) && APK_PATH.matches(apk.removePrefix(apkPrefix))
             if (!release && !(test && DRIVE_APK.matches(apk))) error("the APK is not a OneOS release file: $apk")
             if (bytes !in 1..MAX_BYTES) error("APK size $bytes")
             if (!HEX64.matches(sha)) error("sha256 '$sha'")

@@ -225,7 +225,7 @@ data class StageStatus(
      * with exactly that set (the staged image decides the set); null otherwise,
      * also for a 0.3.0-0.3.2 marker, which names no set.
      */
-    fun staged(profile: PhoneProfile?, images: List<ImageRef> = Images.ALL, sets: List<PackageSet> = PackageSets.ALL): Pair<ImageRef, PackageSet>? {
+    fun staged(profile: PhoneProfile?, images: List<ImageRef> = Images.activeAll(), sets: List<PackageSet> = PackageSets.activeAll()): Pair<ImageRef, PackageSet>? {
         val m = marker?.takeIf { ours } ?: return null
         if (profile == null || m.profileId != profile.id) return null
         val c = profile.choice(m.imageId)?.takeIf { it.packageSetId == m.setId } ?: return null

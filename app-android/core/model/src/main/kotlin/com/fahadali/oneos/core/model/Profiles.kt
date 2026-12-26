@@ -55,7 +55,7 @@ data class PhoneProfile(
     fun choice(imageId: String): ImageChoice? = choices.firstOrNull { it.imageId == imageId }
 
     /** The images of [choices] this build has, in order. */
-    fun images(all: List<ImageRef> = Images.ALL): List<ImageRef> = choices.mapNotNull { Images.byId(it.imageId, all) }
+    fun images(all: List<ImageRef> = Images.activeAll()): List<ImageRef> = choices.mapNotNull { Images.byId(it.imageId, all) }
 
     /** The choice "Choose a system" preselects: the first one that has run on this phone, else the first. */
     val recommended: ImageChoice? get() = choices.firstOrNull { it.tested } ?: choices.firstOrNull()
@@ -1876,12 +1876,14 @@ object Profiles {
     /** One UI versions whose installd tables the app carries for Android 16 systems (One UI 8.0 and 8.5, [InstalldExpected.accepted]). */
     val ONE_UI_SEEN_A16: Set<Int> = setOf(80000, 80500)
 
-    fun byId(id: String, profiles: List<PhoneProfile> = BUILT_IN): PhoneProfile? = profiles.firstOrNull { it.id == id }
+    fun activeBuiltIn(): List<PhoneProfile> = CustomGsiRegistry.activeProfiles(BUILT_IN)
 
-    fun resolve(f: DeviceFacts, profiles: List<PhoneProfile> = BUILT_IN): ProfileResolution =
+    fun byId(id: String, profiles: List<PhoneProfile> = activeBuiltIn()): PhoneProfile? = profiles.firstOrNull { it.id == id }
+
+    fun resolve(f: DeviceFacts, profiles: List<PhoneProfile> = activeBuiltIn()): ProfileResolution =
         resolve(f.model, f.device, f.soc.model, profiles)
 
-    fun resolve(model: String, device: String, soc: String, profiles: List<PhoneProfile> = BUILT_IN): ProfileResolution {
+    fun resolve(model: String, device: String, soc: String, profiles: List<PhoneProfile> = activeBuiltIn()): ProfileResolution {
         val hits = profiles.filter { it.matches(model, device, soc) }
         if (hits.size == 1) return ProfileResolution(hits.single(), null, emptyList())
         if (hits.size > 1) {

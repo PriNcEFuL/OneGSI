@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="custom_gsi_add_action">Add custom GSI</string>
+    <string name="custom_gsi_add_title">Add custom GSI image</string>
+    <string name="custom_gsi_update_action">Update GSI image…</string>
+    <string name="custom_gsi_change_file">Change GSI file…</string>
+    <string name="custom_gsi_reset_official">Reset to official build</string>
+    <string name="custom_gsi_remove_catalog">Remove custom GSI</string>
+    <string name="custom_gsi_badge_custom">Custom GSI</string>
+    <string name="custom_gsi_badge_updated">Updated build</string>
+    <string name="custom_gsi_file_info">%1$s · %2$s</string>
+    <string name="custom_gsi_name_label">System name</string>
+    <string name="custom_gsi_name_hint">e.g. Custom ROM 16</string>
+    <string name="custom_gsi_family_label">Base OS family (for device fixes)</string>
+    <string name="custom_gsi_family_auto">Auto-detect from image build.prop</string>
+    <string name="custom_gsi_set_up_now">Set up now</string>
+    <string name="custom_gsi_save_only">Add to list</string>
+    <string name="custom_gsi_added_toast">Added %1$s to your systems</string>
+    <string name="custom_gsi_update_confirm_title">Update %1$s?</string>
+    <string name="custom_gsi_update_confirm_keep">This will unpack %1$s, run the on-device OneOS safety patch engine against its framework jars, and apply this Galaxy\'s hardware fixes.\n\nYour apps, accounts, settings, and guest root modules will be kept.</string>
+    <string name="custom_gsi_update_confirm_new">This will register %1$s as the image for %2$s, unpack and patch it on-device with OneOS safety guards and this Galaxy\'s hardware fixes.</string>
+    <string name="custom_gsi_update_now">Update now</string>
+    <string name="custom_gsi_updated_summary">Using custom build: %1$s</string>
+    <string name="custom_gsi_reset_done">Reset %1$s to the official OneOS build</string>
+    <string name="custom_gsi_removed_done">Removed %1$s from your systems</string>
+    <string name="custom_gsi_supported_formats">Supports .img, .img.gz, .img.xz, and .zip (raw or sparse, ext4 or EROFS)</string>
+</resources>

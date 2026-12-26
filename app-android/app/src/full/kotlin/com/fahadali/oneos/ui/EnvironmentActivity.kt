@@ -60,10 +60,19 @@ class EnvironmentActivity : EdgeToEdgeActivity() {
     private var rootBusy = false
     private var rootState: GuestRuntimeStore.State? = null
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private lateinit var pickUpdateGsi: androidx.activity.result.ActivityResultLauncher<Unit>
     // A check is good for Readiness.CHECK_AGE_MS: when it runs out on this screen, check again by itself.
     private val recheck = Runnable { if (!isDestroyed && !preview) { Readiness.tick(this); render() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        pickUpdateGsi = registerForActivityResult(CustomGsiDialogs.OpenGsiDocument()) { uri ->
+            if (uri != null && ::image.isInitialized) {
+                val info = CustomGsiDialogs.queryPickedFile(this, uri)
+                val prof = StageCheck.state.result?.facts?.let { com.fahadali.oneos.core.model.Profiles.resolve(it).profile }
+                val staged = StageCheck.state.result?.status?.let { st -> st.ours && st.marker?.imageId == image.id } == true
+                CustomGsiDialogs.confirmAndStartGsiUpdate(this, image, info, prof, staged) { render() }
+            }
+        }
         super.onCreate(savedInstanceState)
         ArtworkTransitions.prepare(this)
         val selected = intent.getStringExtra("image")?.let(Images::byId) ?: EnvironmentNavigation.image(this)
@@ -441,11 +450,29 @@ class EnvironmentActivity : EdgeToEdgeActivity() {
                 }
             }
         }
-        // Manage (0.5.09): Start fresh and Remove, for the system set up now.
+        // Manage (0.5.09): Update GSI, Start fresh and Remove, for the system set up now.
         val ours = result?.status?.takeIf { it.ours }?.marker?.imageId == image.id
         if (!preview && (ours || maintenance != null)) {
             val manage = PrebootCards.section(column, getString(R.string.manage_section, image.name))
             val canManage = SystemManage.canRun() && !patchBusy && !rootBusy
+            val customEntry = com.fahadali.oneos.core.model.CustomGsiRegistry.byImageId(image.id)
+            PrebootCards.row(
+                manage,
+                getString(R.string.custom_gsi_update_action),
+                customEntry?.sourceName?.takeIf { it.isNotBlank() }?.let { getString(R.string.custom_gsi_updated_summary, it) },
+                chevron = true,
+                enabled = canManage,
+            ) {
+                pickUpdateGsi.launch(Unit)
+            }
+            if (customEntry?.updatesBuiltIn == true) {
+                PrebootCards.row(manage, getString(R.string.custom_gsi_reset_official), chevron = true, enabled = canManage) {
+                    com.fahadali.oneos.session.CustomGsiStore.resetBuiltInGsiUpdate(this, image.id)
+                    android.widget.Toast.makeText(this, getString(R.string.custom_gsi_reset_done, image.name), android.widget.Toast.LENGTH_LONG).show()
+                    Readiness.tick(this, force = true)
+                    render()
+                }
+            }
             PrebootCards.row(manage, getString(R.string.manage_start_fresh), getString(R.string.manage_start_fresh_summary), chevron = true, enabled = canManage) {
                 SystemManage.confirmStartFresh(this, image)
             }
@@ -744,10 +771,28 @@ class EnvironmentActivity : EdgeToEdgeActivity() {
             if (preview) AlertDialog.Builder(this).setTitle(R.string.environment_report).setMessage(R.string.environment_preview).setPositiveButton(android.R.string.ok, null).show()
             else FixActions.run(this, FixAction.SEND_REPORT, image)
         }
-        // Manage (0.5.09): Start fresh and Remove, for the system set up now; Remove in red.
+        // Manage (0.5.09): Update GSI, Start fresh and Remove, for the system set up now; Remove in red.
         val ours = result?.status?.takeIf { it.ours }?.marker?.imageId == image.id
         if (!preview && (ours || maintenance != null)) {
             val canManage = SystemManage.canRun() && !patchBusy && !rootBusy
+            val customEntry = com.fahadali.oneos.core.model.CustomGsiRegistry.byImageId(image.id)
+            grid.add(
+                Icons.drawable.ic_oui_refresh,
+                system,
+                getString(R.string.custom_gsi_update_action),
+                customEntry?.sourceName?.takeIf { it.isNotBlank() },
+                enabled = canManage,
+            ) {
+                pickUpdateGsi.launch(Unit)
+            }
+            if (customEntry?.updatesBuiltIn == true) {
+                grid.add(Icons.drawable.ic_oui_restart, system, getString(R.string.custom_gsi_reset_official), null, enabled = canManage) {
+                    com.fahadali.oneos.session.CustomGsiStore.resetBuiltInGsiUpdate(this, image.id)
+                    android.widget.Toast.makeText(this, getString(R.string.custom_gsi_reset_done, image.name), android.widget.Toast.LENGTH_LONG).show()
+                    Readiness.tick(this, force = true)
+                    render()
+                }
+            }
             grid.add(Icons.drawable.ic_oui_restart, getColor(R.color.oneos_warn), getString(R.string.manage_start_fresh), null, enabled = canManage) {
                 SystemManage.confirmStartFresh(this, image)
             }

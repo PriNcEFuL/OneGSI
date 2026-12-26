@@ -164,7 +164,7 @@ INSTALLD_OK_36="a7c17883707d9b0b85e3f75f6d83cb4522ba1d120026d29308b69da968945977
 INSTALLD_SHA_95=86a30991dbd5d91aeda1726ec860b12a2d057dd7b9ca3872f32376478078a23c
 RUNTIME_CODES="# installd and IOemNetd codes read on the phone at runtime (OneOSInstalldCodes, OneOSOemNetdCodes): One UI 9.0 and 9.5 phones"
 # Session scripts from switcher/assets plus the expected installd table.
-SCRIPTS="guest_runtime.sh guest_root guest_zygiskd guest_zygisk_ptrace guest_zygisk.so guest_vector.bundle guest_manager.apk oneos_switch.sh boot_status.sh OneOSBootStatus.dex oneos_boot_icon.png guest_prepare.sh guest_agent.sh guest_start.sh guest_props.sh return_to_oneui.sh libsec-ril-patch.sh check_host_apex.sh bridges.sh fold8_coloros.sh OneOSFold8Geometry.dex fold8_pixel.sh guest_google.sh zygote_exec OneOSEdmStub.dex oneos_btaudio oneos_essential_key oneos_bpf_ringbuf OneOSOverlayDimen.dex OneOSAmbientTrigger.dex OneOSCsc.dex OneOSPixelCorners.apk OneOSEvoxCorners.apk OneOSPixel18Corners.apk OneOSGsi18Corners.apk OneOSMotoCorners.apk OneOSPixel18Display.apk OneOSDefaultRefresh.apk OneOSJackInput.apk OneOSNoHidlBiometrics.apk OneOSPowerProfile.apk OneOSHyperDoze.apk OneOSMicTile.apk oneos_devices.tsv oneos_devpics.tar OneOSGalleryStub.apk oneos_c2nrect.so liboneos_sbaidl.so OneOSRcdCorners.apk OneOSTabS9FeBrightness.apk OneOSTabS9FeCamCompat.jar samcam_oneui_compat.txt OneOSCamOneUiCompat-e5.m.jar OneOSCamOneUiCompat-f5.k.jar host_installd.txt"
+SCRIPTS="guest_runtime.sh guest_root guest_zygiskd guest_zygisk_ptrace guest_zygisk.so guest_vector.bundle guest_manager.apk oneos_switch.sh boot_status.sh OneOSBootStatus.dex oneos_boot_icon.png guest_prepare.sh guest_agent.sh guest_start.sh guest_props.sh return_to_oneui.sh libsec-ril-patch.sh check_host_apex.sh bridges.sh fold8_coloros.sh OneOSFold8Geometry.dex fold8_pixel.sh guest_google.sh zygote_exec OneOSEdmStub.dex oneos_btaudio oneos_essential_key oneos_bpf_ringbuf OneOSOverlayDimen.dex OneOSAmbientTrigger.dex OneOSCsc.dex OneOSPixelCorners.apk OneOSEvoxCorners.apk OneOSPixel18Corners.apk OneOSGsi18Corners.apk OneOSMotoCorners.apk OneOSPixel18Display.apk OneOSDefaultRefresh.apk OneOSJackInput.apk OneOSNoHidlBiometrics.apk OneOSPowerProfile.apk OneOSHyperDoze.apk OneOSMicTile.apk oneos_devices.tsv oneos_devpics.tar OneOSGalleryStub.apk oneos_c2nrect.so liboneos_sbaidl.so OneOSRcdCorners.apk OneOSTabS9FeBrightness.apk OneOSTabS9FeCamCompat.jar samcam_oneui_compat.txt OneOSCamOneUiCompat-e5.m.jar OneOSCamOneUiCompat-f5.k.jar oneos_engine.sh host_installd.txt"
 SET_COMMON="services_patched.jar oplus-services_patched.jar vold_patched service.incremental_patched.so OneOSGuest.apk ims-ext-common_patched.jar oplus-telephony-common_patched.jar surfaceflinger_patched guards.txt art_payload.img i18n_payload.img runtime_payload.img sdkext_payload.img crashrecovery_payload.img extservices_payload.img permission_payload.img wifi_payload.img appsearch_payload.img mediaprovider_payload.img adservices_payload.img rkpd_payload.img healthfitness_payload.img ondevicepersonalization_payload.img configinfrastructure_payload.img"
 # The Pixel sets (the Fold's 0.3.7, the S26 Ultra's 0.4.10, the Pixel 9 Pro XL's 0.4.22): services.jar with the guest vold as gvld, the signal
 # poll, Pixel's status bar RRO, the in-guest OneOS app and its own payloads.
@@ -1316,9 +1316,99 @@ data_family() {
     fi
 }
 
+# --- Custom and user-updated GSI helpers (never alter built-in table rows) ---
+CPLAN="$STAGE/incoming/custom.plan"
+CSTATE="$STAGE/.oneos_custom"
+custom_is_set() {
+    case "${1:-}" in custom-[a-z0-9]*) is_id "$1" ;; *) return 1 ;; esac
+}
+custom_is_flat_file() {
+    case "${1:-}" in
+        ''|.*|*[!A-Za-z0-9._+-]*|tethering_payload.img) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+custom_meta_file() {
+    if [ -f "$CPLAN" ] && mine "$CPLAN"; then printf '%s\n' "$CPLAN"
+    elif [ -f "$CSTATE" ] && mine "$CSTATE"; then printf '%s\n' "$CSTATE"
+    else return 1; fi
+}
+custom_read_meta() { # sets CM_PROFILE CM_IMAGE CM_SET CM_RAW_BYTES CM_RAW_SHA CM_FAM CM_GMS CM_SDK CM_A16
+    _cf=$(custom_meta_file) || return 1
+    _ml=$(sed -n '1p' "$_cf")
+    set -- $_ml
+    [ $# -eq 10 ] && [ "$1" = meta ] || return 1
+    CM_PROFILE=$2; CM_IMAGE=$3; CM_SET=$4; CM_RAW_BYTES=$5; CM_RAW_SHA=$6
+    CM_FAM=$7; CM_GMS=$8; CM_SDK=$9; shift 9; CM_A16=$1
+    is_id "$CM_PROFILE" && is_id "$CM_IMAGE" && custom_is_set "$CM_SET" &&
+        is_dec "$CM_RAW_BYTES" && is_hex64 "$CM_RAW_SHA" && is_dec "$CM_SDK" || return 1
+    case "$CM_GMS" in 0|1) ;; *) return 1 ;; esac
+    case "$CM_A16" in 0|1) ;; *) return 1 ;; esac
+    return 0
+}
+custom_prefix_family() {
+    case "${1:-}" in
+        coloros17-custom-*) printf '%s\n' coloros ;;
+        pixel-custom-*) printf '%s\n' pixel ;;
+        pixelos17-custom-*) printf '%s\n' pixelos ;;
+        infinityx-custom-*) printf '%s\n' infinityx ;;
+        lineage-custom-*) printf '%s\n' lineage ;;
+        hyperos-custom-*) printf '%s\n' hyperos ;;
+        nothingos5-custom-*) printf '%s\n' nothing ;;
+        oxygenos-custom-*) printf '%s\n' oxygenos ;;
+        originos7-custom-*) printf '%s\n' originos ;;
+        oneui95-custom-*) printf '%s\n' oneui ;;
+        helloui17-custom-*) printf '%s\n' motorola ;;
+        *) return 1 ;;
+    esac
+}
+custom_has_meta_for() { # <image id>
+    custom_read_meta && [ "$CM_IMAGE" = "$1" ]
+}
+custom_active_image_raw() { # <image id>
+    custom_has_meta_for "$1" || return 1
+    printf '%s %s\n' "$CM_RAW_BYTES" "$CM_RAW_SHA"
+}
+custom_active_set_files() { # <set id>
+    custom_is_set "$1" || return 1
+    custom_read_meta && [ "$CM_SET" = "$1" ] || return 1
+    _cf=$(custom_meta_file) || return 1
+    awk '$1 == "file" && NF == 2 { printf "%s ", $2 }' "$_cf"
+    printf '\n'
+}
+custom_active_set_image() { # <set id>
+    custom_is_set "$1" || return 1
+    custom_read_meta && [ "$CM_SET" = "$1" ] || return 1
+    printf '%s\n' "$CM_IMAGE"
+}
+custom_active_image_family() { # <image id>
+    if custom_has_meta_for "$1"; then printf '%s\n' "$CM_FAM"; return 0; fi
+    custom_prefix_family "$1"
+}
+custom_active_image_sdk() { # <image id>
+    custom_has_meta_for "$1" || return 1
+    printf '%s\n' "$CM_SDK"
+}
+custom_gms_hideable() { # <image id>
+    custom_has_meta_for "$1" && [ "$CM_GMS" = 1 ]
+}
+custom_is_a17_on_a16() { # <image id>
+    custom_has_meta_for "$1" && [ "$CM_A16" = 1 ] && [ "$CM_SDK" = 37 ] && [ "$(getprop ro.build.version.sdk)" = 36 ]
+}
+custom_pair_set_check() { # <profile> <image> <set>
+    custom_is_set "$3" || return 1
+    if custom_read_meta && [ "$CM_PROFILE" = "$1" ] && [ "$CM_IMAGE" = "$2" ] && [ "$CM_SET" = "$3" ]; then
+        return 0
+    fi
+    return 1
+}
+
 # The set of <image> on <profile>, only when both tables agree (fail closed):
 # profile_set names it, and set_image says it was built from that image.
 pair_set() { # <profile> <image>
+    if custom_read_meta && [ "$CM_PROFILE" = "$1" ] && [ "$CM_IMAGE" = "$2" ]; then
+        printf '%s\n' "$CM_SET"; return 0
+    fi
     ps=$(profile_set "$1" "$2") || return 1
     [ "$(set_image "$ps")" = "$2" ] || return 1
     echo "$ps"
@@ -1485,9 +1575,22 @@ need_plan() {
     read -r P_PROFILE P_IMAGE P_SET P_CODE P_EPOCH < "$PLAN"
     pinfo=$(profile_info "$P_PROFILE") || refuse "the plan names an unknown profile"
     set -- $pinfo
-    is_id "$P_SET" && [ "$(pair_set "$P_PROFILE" "$P_IMAGE")" = "$P_SET" ] && is_dec "$P_CODE" && is_dec "$P_EPOCH" ||
-        refuse "the plan is not well formed"
+    is_id "$P_SET" && is_dec "$P_CODE" && is_dec "$P_EPOCH" || refuse "the plan is not well formed"
     P_FORM=$4
+    if custom_is_set "$P_SET"; then
+        if [ -f "$CPLAN" ] && mine "$CPLAN" && custom_read_meta &&
+           [ "$CM_PROFILE" = "$P_PROFILE" ] && [ "$CM_IMAGE" = "$P_IMAGE" ] && [ "$CM_SET" = "$P_SET" ]; then
+            P_FILES="$SCRIPTS $(custom_active_set_files "$P_SET")"
+            P_RAW_BYTES=$CM_RAW_BYTES
+            P_RAW_SHA=$CM_RAW_SHA
+        else
+            P_FILES="$SCRIPTS"
+            P_RAW_BYTES=0
+            P_RAW_SHA=""
+        fi
+        return 0
+    fi
+    [ "$(pair_set "$P_PROFILE" "$P_IMAGE")" = "$P_SET" ] || refuse "the plan is not well formed"
     P_FILES="$SCRIPTS $(set_files "$P_SET")"
     set -- $(image_raw "$P_IMAGE")
     P_RAW_BYTES=$1
@@ -1554,7 +1657,7 @@ check_env() { # <file> <form> <profile> <image>
             case "$val" in 0|1) continue ;; *) refuse "session.env $key=$val is not 0 or 1" ;; esac
         fi
         if [ "$key" = ONEOS_GUEST_HIDE_GMS ] && [ "$val" = 1 ]; then
-            in_list "$4" "$IMAGES_GMS" || refuse "session.env hides Google services, but $4 has none a session may hide"
+            in_list "$4" "$IMAGES_GMS" || custom_gms_hideable "$4" || refuse "session.env hides Google services, but $4 has none a session may hide"
             continue
         fi
         [ "$key" = ONEOS_HEAT_CAP ] && [ "$val" = 0 ] && continue
@@ -1570,10 +1673,12 @@ check_env() { # <file> <form> <profile> <image>
 # source jar's SHA-256, a valid trailer, and methods equal to the staged
 # host_installd.txt, whose method lines hash to INSTALLD_SHA.
 image_sdk() { # <image id>
+    if custom_active_image_sdk "$1"; then return 0; fi
     if in_list "$1" "$IMAGES_SDK36"; then echo 36; else echo "$IMAGE_SDK"; fi
 }
 # a17_on_a16 <image id>: the tester build's one pair, One UI 9.5 (SDK 37) on this phone's One UI 8 (SDK 36).
 a17_on_a16() {
+    if custom_is_a17_on_a16 "$1"; then return 0; fi
     [ "$(image_sdk "$1")" = 37 ] && [ "$(getprop ro.build.version.sdk)" = 36 ] || return 1
     # Pixel 18 with pixel18-a16 is the dedicated tested-in-progress pair for both Tab A9 profiles.
     if [ "$1" = pixel18-panther ] && { [ "${M_PROFILE:-${P_PROFILE:-}}" = gta9 ] || [ "${M_PROFILE:-${P_PROFILE:-}}" = gta9wifi ]; }; then
@@ -1688,8 +1793,12 @@ do_begin() {
     case "$mode" in new|keep|aside) ;; *) usage "begin mode $mode" ;; esac
     is_id "$2" && is_id "$3" && is_id "$4" && is_dec "$5" || usage "begin $*"
     profile_info "$2" > /dev/null || refuse "profile $2 is not one this build prepares"
-    pset=$(pair_set "$2" "$3") || refuse "profile $2 does not run $3"
-    [ "$4" = "$pset" ] || refuse "$4 is not the file set of $3 on $2 ($pset)"
+    if custom_is_set "$4"; then
+        is_id "$3" || refuse "invalid custom image id $3"
+    else
+        pset=$(pair_set "$2" "$3") || refuse "profile $2 does not run $3"
+        [ "$4" = "$pset" ] || refuse "$4 is not the file set of $3 on $2 ($pset)"
+    fi
     B_PROFILE=$2 B_IMAGE=$3 B_SET=$4 B_CODE=$5
     idle_or_refuse
     ours=0
@@ -1731,7 +1840,7 @@ do_begin() {
                 # made (no marker, no plan), or one whose marker names an image
                 # its data is not from (scripts/deploy-phone.sh without --fresh).
                 dfam=$(data_family)
-                ifam=$(image_family "$B_IMAGE") || refuse "$B_IMAGE has no system family"
+                ifam=$(custom_active_image_family "$B_IMAGE" || image_family "$B_IMAGE") || refuse "$B_IMAGE has no system family"
                 # 0.5.46: the ColorOS 17 Pad build is the OxygenOS family by its ids, but its ColorOS ignores
                 # OnePlus's membership app, so its data reads as ColorOS's: its own when this image made it.
                 [ "$dfam:$ifam" = coloros:oxygenos ] && [ -n "$made" ] && [ "$made" = "$B_IMAGE" ] && dfam=$ifam
@@ -1930,6 +2039,13 @@ do_finish() {
     check_table "$STAGE/host_installd.table" "$P_IMAGE"
     printf '%s' "$list" | LC_ALL=C sort -k2 > "$STAGE/files.sha256.tmp" && own "$STAGE/files.sha256.tmp" 0644 &&
         mv -f "$STAGE/files.sha256.tmp" "$STAGE/files.sha256" || die "could not write files.sha256"
+    if custom_is_set "$P_SET"; then
+        [ -f "$CPLAN" ] && mine "$CPLAN" || refuse "custom.plan missing for $P_SET"
+        cp "$CPLAN" "$CSTATE.tmp" && own "$CSTATE.tmp" 0644 && mv -f "$CSTATE.tmp" "$CSTATE" ||
+            die "could not commit custom GSI manifest"
+    elif [ -e "$CSTATE" ] || [ -L "$CSTATE" ]; then
+        to_attic .oneos_custom
+    fi
     # Every other flat file that is not the sessions' own state goes to the
     # attic, so the scripts can never bind a leftover (framework_patched.jar,
     # an old payload or RRO, OneLineage's 7zz).
@@ -1938,7 +2054,7 @@ do_finish() {
         [ -e "$f" ] || [ -L "$f" ] || continue
         [ -d "$f" ] && [ ! -L "$f" ] && continue
         n=${f##*/}
-        in_list "$n" "$P_FILES system.raw system.raw.id files.sha256 session.env host_installd.table .oneos_update" && continue
+        in_list "$n" "$P_FILES system.raw system.raw.id files.sha256 session.env host_installd.table .oneos_update .oneos_custom" && continue
         case "$n" in
             *.log|persist_props.snapshot|persist_session.active|guest_locale|guest_props.added|guest_props.overridden|guest_props.boot|guest_props.blanked|guest_props.blanked.boot|\
             host_wifi_on|host_adb_on|host_mobile_data|host_supplicant_svc|host_apex.before|host_apex.after|guest_mntns|guest_rootdev) continue ;;
@@ -2015,9 +2131,14 @@ do_launch() {
     [ "$M_CODE" = "$code" ] || refuse "prepared by app build $M_CODE, this is build $code: prepare again"
     pinfo=$(profile_info "$M_PROFILE") || refuse "the stage is prepared for $M_PROFILE, which this build does not switch"
     # The staged image decides the set: the marker's must be that image's on this phone.
-    [ -n "$M_SET" ] && [ "$(pair_set "$M_PROFILE" "$M_IMAGE")" = "$M_SET" ] ||
-        refuse "the stage holds $M_IMAGE with ${M_SET:-no file set}, not its file set for $M_PROFILE: prepare again"
-    [ "$gms" = 0 ] || in_list "$M_IMAGE" "$IMAGES_GMS" || refuse "$M_IMAGE has no Google services a session may hide"
+    if custom_is_set "$M_SET"; then
+        custom_pair_set_check "$M_PROFILE" "$M_IMAGE" "$M_SET" ||
+            refuse "the stage holds custom set $M_SET without a matching manifest: prepare again"
+    else
+        [ -n "$M_SET" ] && [ "$(pair_set "$M_PROFILE" "$M_IMAGE")" = "$M_SET" ] ||
+            refuse "the stage holds $M_IMAGE with ${M_SET:-no file set}, not its file set for $M_PROFILE: prepare again"
+    fi
+    [ "$gms" = 0 ] || in_list "$M_IMAGE" "$IMAGES_GMS" || custom_gms_hideable "$M_IMAGE" || refuse "$M_IMAGE has no Google services a session may hide"
     [ "$mediachip" = 1 ] || [ "$M_IMAGE" = oneui95-s948b ] ||
         refuse "the media chip option is unavailable for this system"
     [ "$nowplaying" = 0 ] || [ "$M_IMAGE" = pixel18-panther ] ||
@@ -2044,10 +2165,17 @@ do_launch() {
         # end the launch; the folder then stays for the next run.
         ( bring_drop "$STAGE/data/oneos_bring/.aside" ) >/dev/null 2>&1 || true
     fi
-    names="$SCRIPTS $(set_files "$M_SET")"
-    check_files "$names"
-    set -- $(image_raw "$M_IMAGE")
-    check_raw "$1" "$2"
+    if custom_is_set "$M_SET"; then
+        names="$SCRIPTS $(custom_active_set_files "$M_SET")"
+        check_files "$names"
+        set -- $(custom_active_image_raw "$M_IMAGE")
+        check_raw "$1" "$2"
+    else
+        names="$SCRIPTS $(set_files "$M_SET")"
+        check_files "$names"
+        set -- $(image_raw "$M_IMAGE")
+        check_raw "$1" "$2"
+    fi
     check_table "$STAGE/host_installd.table" "$M_IMAGE"
     check_env "$STAGE/session.env" "$form" "$M_PROFILE" "$M_IMAGE"
     find_tools
@@ -3422,17 +3550,135 @@ do_bring_clear() {
     say "@@OK bring-clear"
 }
 
+do_custom_raw() {
+    [ $# -eq 0 ] || usage "custom-raw"
+    need_plan
+    custom_is_set "$P_SET" || refuse "custom-raw requires a custom set plan"
+    idle_or_refuse
+    set -- $(stat -f -c '%a %S' "$STAGE" 2>/dev/null)
+    [ $# -eq 2 ] && ge "$(awk -v a="$1" -v s="$2" 'BEGIN { printf "%.0f", a * s }')" 2147483648 ||
+        refuse "not enough free space to unpack the GSI image (need at least 2 GiB free)"
+    part="$STAGE/incoming/system.raw.part"
+    rm -f "$part"
+    step "unpacking GSI image"
+    cat > "$part" || { rm -f "$part"; die "could not write unpacked system.raw"; }
+    got=$(stat -c %s "$part" 2>/dev/null)
+    is_dec "$got" && ge "$got" 67108864 || { rm -f "$part"; refuse "unpacked GSI image is too small ($got bytes)"; }
+    step "verify system.raw"
+    sum=$(sha "$part")
+    is_hex64 "$sum" || { rm -f "$part"; die "could not hash unpacked system.raw"; }
+    own "$part" 0644 || { rm -f "$part"; die "could not own unpacked system.raw"; }
+    say "@@RESULT raw $got $sum"
+    say "@@OK custom-raw $got"
+}
+
+do_custom_engine() {
+    [ $# -eq 3 ] || usage "custom-engine <rawBytes> <rawSha256> <familyOverride>"
+    _rbytes=$1 _rsha=$2 _fam=$3
+    is_dec "$_rbytes" && is_hex64 "$_rsha" || usage "custom-engine $*"
+    case "$_fam" in auto|coloros|pixel|pixelos|infinityx|lineage|hyperos|nothing|oxygenos|originos|oneui|motorola) ;; *) usage "custom-engine family $_fam" ;; esac
+    need_plan
+    custom_is_set "$P_SET" || refuse "custom-engine requires a custom set plan"
+    idle_or_refuse
+    [ -n "$(received_sum oneos_engine.sh)" ] && mine "$STAGE/oneos_engine.sh" ||
+        refuse "oneos_engine.sh was not staged yet"
+    part="$STAGE/incoming/system.raw.part"
+    dst="$STAGE/system.raw"
+    if [ -f "$part" ] && [ ! -L "$part" ]; then
+        [ "$(stat -c %s "$part")" = "$_rbytes" ] || { rm -f "$part"; refuse "system.raw.part size mismatch"; }
+        [ "$(sha "$part")" = "$_rsha" ] || { rm -f "$part"; refuse "system.raw.part hash mismatch"; }
+        if [ -f "$dst" ]; then
+            rm -f "$dst" || die "could not remove the old system.raw"
+        fi
+        own "$part" 0644 && mv -f "$part" "$dst" || die "could not put system.raw in place"
+    else
+        [ -f "$dst" ] && mine "$dst" && [ "$(stat -c %s "$dst")" = "$_rbytes" ] && [ "$(sha "$dst")" = "$_rsha" ] ||
+            refuse "system.raw missing or does not match $_rsha"
+    fi
+    write_raw_id "$_rbytes" "$_rsha"
+    record_received "$_rsha" system.raw
+    find_tools
+    [ -n "$BB" ] || refuse "no busybox at the root manager's paths"
+    hapk=$(pm path "$APP_PACKAGE" 2>/dev/null | sed -n 's/^package://p' | grep '/base[.]apk$' | head -n 1)
+    case "$hapk" in /*.apk) ;; *) hapk="" ;; esac
+    case "$hapk" in *[!A-Za-z0-9._~=+/-]*|*..*) hapk="" ;; esac
+    [ -n "$hapk" ] && [ -f "$hapk" ] && [ ! -L "$hapk" ] || refuse "OneOS APK not found for on-device patch engine"
+    _hsdk=$(getprop ro.build.version.sdk)
+    _houi=$(getprop ro.build.version.oneui)
+    is_dec "$_hsdk" || _hsdk=37
+    is_dec "$_houi" || _houi=0
+    step "running on-device GSI patch engine"
+    "$BB" nsenter -t 1 -m -- /system/bin/sh "$STAGE/oneos_engine.sh" "$STAGE" "$BB" "$hapk" "$_hsdk" "$_houi" "$_fam" </dev/null
+    _erc=$?
+    if [ "$_erc" -ne 0 ]; then
+        "$BB" nsenter -t 1 -m -- /system/bin/sh "$STAGE/oneos_engine.sh" --clean-out "$STAGE" </dev/null >/dev/null 2>&1 || true
+        [ "$_erc" -eq 2 ] && refuse "patch engine refused this GSI image (see error above)"
+        die "patch engine failed (exit $_erc)"
+    fi
+    ENG_OUT="$STAGE/incoming/engine_out"
+    [ -d "$ENG_OUT" ] && [ ! -L "$ENG_OUT" ] || die "patch engine left no output directory"
+    [ -f "$ENG_OUT/engine_meta.txt" ] && [ ! -L "$ENG_OUT/engine_meta.txt" ] || die "patch engine left no metadata"
+    _meta=$(sed -n '1p' "$ENG_OUT/engine_meta.txt")
+    rm -f "$ENG_OUT/engine_meta.txt"
+    for ef in "$ENG_OUT"/*; do
+        [ -f "$ef" ] && [ ! -L "$ef" ] || continue
+        _en=${ef##*/}
+        custom_is_flat_file "$_en" || { rm -f "$ef"; refuse "engine produced unsafe filename $_en"; }
+        _eb=$(stat -c %s "$ef")
+        is_dec "$_eb" && ge 268435456 "$_eb" || refuse "engine output $_en exceeds 256 MiB"
+        _es=$(sha "$ef")
+        is_hex64 "$_es" || die "could not hash engine output $_en"
+        own "$ef" "$(file_mode "$_en")" || die "could not own $_en"
+        dst="$STAGE/$_en"
+        mv -f "$ef" "$dst" || die "could not move $_en into stage"
+        record_received "$_es" "$_en"
+        say "@@RESULT file $_en $_eb $_es"
+    done
+    "$BB" nsenter -t 1 -m -- /system/bin/sh "$STAGE/oneos_engine.sh" --clean-out "$STAGE" </dev/null >/dev/null 2>&1 || true
+    say "@@RESULT meta $_meta"
+    say "@@OK custom-engine"
+}
+
+do_custom_plan() {
+    [ $# -eq 1 ] || usage "custom-plan <bytes>"
+    receive_text custom.plan "$1" 65536
+    custom_is_set "$P_SET" || { rm -f "$part"; refuse "custom-plan requires a custom set plan"; }
+    _line1=$(sed -n '1p' "$part")
+    set -- $_line1
+    [ $# -eq 10 ] && [ "$1" = meta ] && [ "$2" = "$P_PROFILE" ] && [ "$3" = "$P_IMAGE" ] && [ "$4" = "$P_SET" ] ||
+        { rm -f "$part"; refuse "custom.plan header does not match active plan"; }
+    is_dec "$5" && is_hex64 "$6" && is_dec "$9" || { rm -f "$part"; refuse "custom.plan has invalid values"; }
+    _flist=""
+    _has_svc=0
+    _has_grd=0
+    _n=0
+    while read -r _tag _fn _rest; do
+        _n=$((_n + 1))
+        [ "$_n" -eq 1 ] && continue
+        [ -n "$_tag" ] || continue
+        [ "$_tag" = file ] && [ -z "$_rest" ] && custom_is_flat_file "$_fn" ||
+            { rm -f "$part"; refuse "custom.plan line $_n is invalid"; }
+        in_list "$_fn" "$_flist" && { rm -f "$part"; refuse "custom.plan repeats $_fn"; }
+        _flist="$_flist $_fn"
+        [ "$_fn" = services_patched.jar ] && _has_svc=1
+        [ "$_fn" = guards.txt ] && _has_grd=1
+    done < "$part"
+    [ "$_has_svc" = 1 ] && [ "$_has_grd" = 1 ] || { rm -f "$part"; refuse "custom.plan lacks services_patched.jar or guards.txt"; }
+    mv -f "$part" "$CPLAN" || die "could not install custom.plan"
+    say "@@OK custom-plan"
+}
+
 # --- Main ---------------------------------------------------------------------
 [ -n "$T" ] || [ "$(id -u)" = 0 ] || refuse "not root"
 verb=$1
 case "$verb" in
-    begin|receive|keep-raw|keep-files|table|env|finish|launch|recover|restore|remove|remove-system|reset-data|selfupdate|guest-runtime|guest-module|guest-module-state|bring-collect|bring-clear|bring-forget|bring-catalog|debloat) migrate_legacy stage ;;
+    begin|receive|keep-raw|keep-files|table|env|finish|launch|recover|restore|remove|remove-system|reset-data|selfupdate|guest-runtime|guest-module|guest-module-state|bring-collect|bring-clear|bring-forget|bring-catalog|debloat|custom-raw|custom-engine|custom-plan) migrate_legacy stage ;;
     old-list|purge) migrate_legacy copies ;;
 esac
 [ -d "$STAGE" ] && mine "$STAGE" || refuse "$STAGE is not root's folder"
 [ -d "$STAGE/bin" ] && mine "$STAGE/bin" || refuse "$STAGE/bin is not root's folder"
 case "$verb" in
-    begin|receive|keep-raw|keep-files|table|env|finish|launch|recover|restore|remove|remove-system|reset-data|tool-app|purge|selfupdate|guest-module|guest-module-state|bring-collect|bring-clear|bring-forget|bring-catalog|bring-add|debloat|guest-fp-clear) take_lock ;;
+    begin|receive|keep-raw|keep-files|table|env|finish|launch|recover|restore|remove|remove-system|reset-data|tool-app|purge|selfupdate|guest-module|guest-module-state|bring-collect|bring-clear|bring-forget|bring-catalog|bring-add|debloat|guest-fp-clear|custom-raw|custom-engine|custom-plan) take_lock ;;
 esac
 [ $# -gt 0 ] && shift
 case "$verb" in
@@ -3464,5 +3710,8 @@ case "$verb" in
     bring-catalog) do_bring_catalog "$@" ;;
     bring-add) do_bring_add "$@" ;;
     debloat) do_debloat "$@" ;;
+    custom-raw) do_custom_raw "$@" ;;
+    custom-engine) do_custom_engine "$@" ;;
+    custom-plan) do_custom_plan "$@" ;;
     *) usage "unknown verb '$verb'" ;;
 esac

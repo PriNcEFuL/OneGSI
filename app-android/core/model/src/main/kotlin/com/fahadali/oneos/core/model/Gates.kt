@@ -312,7 +312,7 @@ object SwitchGates {
      * [profile] accepts it; SWITCH: the marker's image, when [profile] accepts
      * it with the marker's set. Null: none (the image gate BLOCKs).
      */
-    fun chosen(phase: GatePhase, input: GateInput, profile: PhoneProfile, images: List<ImageRef> = Images.ALL): Pair<ImageChoice?, ImageIdentity?> {
+    fun chosen(phase: GatePhase, input: GateInput, profile: PhoneProfile, images: List<ImageRef> = Images.activeAll()): Pair<ImageChoice?, ImageIdentity?> {
         if (phase == GatePhase.SWITCH) {
             val m = input.stage?.marker ?: return null to null
             val c = profile.choice(m.imageId)?.takeIf { it.packageSetId == m.setId }
@@ -329,9 +329,9 @@ object SwitchGates {
     fun evaluate(
         phase: GatePhase,
         input: GateInput,
-        profiles: List<PhoneProfile> = Profiles.BUILT_IN,
-        images: List<ImageRef> = Images.ALL,
-        sets: List<PackageSet> = PackageSets.ALL,
+        profiles: List<PhoneProfile> = Profiles.activeBuiltIn(),
+        images: List<ImageRef> = Images.activeAll(),
+        sets: List<PackageSet> = PackageSets.activeAll(),
     ): GateReport {
         val f = input.facts
         val switching = phase == GatePhase.SWITCH

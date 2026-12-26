@@ -22,13 +22,21 @@ class LauncherActivity : SystemsActivity() {
     }
     override val showBack = false
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 900, 0, R.string.catalog_settings).apply {
+        menu.add(0, 901, 0, R.string.custom_gsi_add_action).apply {
+            setIcon(OuiIcons.drawable.ic_oui_add)
+            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        }
+        menu.add(0, 900, 1, R.string.catalog_settings).apply {
             setIcon(OuiIcons.drawable.ic_oui_settings_outline)
             setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
         return true
     }
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == 901) {
+            chooseCustomGsi(null)
+            return true
+        }
         if (item.itemId == 900) {
             val target = Intent(this, AdvancedActivity::class.java)
             if (resources.configuration.smallestScreenWidthDp >= 600) {

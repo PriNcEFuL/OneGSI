@@ -6,6 +6,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import com.fahadali.oneos.BuildConfig
+import com.fahadali.oneos.core.model.CustomGsiEntry
+import com.fahadali.oneos.core.model.CustomGsiRegistry
 import com.fahadali.oneos.core.model.Finding
 import com.fahadali.oneos.core.model.GatePhase
 import com.fahadali.oneos.core.model.Hashes
@@ -22,7 +24,9 @@ import com.fahadali.oneos.core.model.PlainMessage
 import com.fahadali.oneos.core.model.Profiles
 import com.fahadali.oneos.core.model.SessionEnv
 import com.fahadali.oneos.core.model.SpaceRule
+import com.fahadali.oneos.core.model.SystemFamily
 import com.fahadali.oneos.core.model.Units
+import com.fahadali.oneos.core.patch.GsiArchiveUnpacker
 import com.fahadali.oneos.core.root.RootProbe
 import com.fahadali.oneos.core.root.RootScript
 import com.fahadali.oneos.core.root.RootShell
@@ -91,6 +95,8 @@ object PrepareJob : BackgroundJob<PrepareJob.State>(State(), "oneos-prepare") {
          * built-in files, so an offline start keeps the files that worked before (a still-trusted older fix included).
          */
         val keepStageIfFixMissing: Boolean = false,
+        /** Non-null when installing or updating a custom/user-supplied GSI via the on-device patch engine. */
+        val targetCustomImageId: String? = null,
     ) {
         companion object {
             val AUTO = Plan()
@@ -366,6 +372,18 @@ object PrepareJob : BackgroundJob<PrepareJob.State>(State(), "oneos-prepare") {
         val profile = Profiles.resolve(check.facts).profile ?: throw Stop(AppText.get(R.string.job_prepare_no_profile))
         val st = check.status
         var picked = SessionPrefs.picked(app)
+
+        // Custom / user-updated GSI flow: unpacks any .img/.gz/.xz/.zip (raw or sparse, ext4 or EROFS),
+        // runs the on-device OneOS patch engine inside an isolated root mount namespace, inherits
+        // per-device donor fixes, and commits a dynamic `custom-*` manifest.
+        val customTarget = plan.targetCustomImageId?.let(CustomGsiRegistry::byImageId)
+            ?: st.marker?.takeIf { st.ours && it.profileId == profile.id }?.imageId?.let(CustomGsiRegistry::byImageId)
+                ?.takeIf { plan.source == SessionPrefs.Source.ON_PHONE }
+            ?: picked?.let { p -> CustomGsiRegistry.allEntries().firstOrNull { it.sourceUri == p.uri.toString() } }
+        if (customTarget != null) {
+            runCustomGsi(app, plan, check, profile, customTarget)
+            return
+        }
 
         // A reuse update targets the installed image, even if an older download
         // selection names a different OS. Fresh prepare gates below decide it again.
@@ -738,6 +756,368 @@ object PrepareJob : BackgroundJob<PrepareJob.State>(State(), "oneos-prepare") {
                 message = AppText.get(R.string.job_prepare_done, image.shortName, profile.label, Images.systemName(image)),
             ),
         )
+    }
+
+    private fun runCustomGsi(
+        app: Context,
+        plan: Plan,
+        check: StageCheck.Result,
+        profile: com.fahadali.oneos.core.model.PhoneProfile,
+        initialEntry: CustomGsiEntry,
+    ) {
+        val st = check.status
+        if (!st.complete || !st.mountinfoRead) throw Stop("Could not read stage status or mount table safely.")
+        if (st.sessionActive) throw Stop("A session is currently running or starting. Return to One UI first.")
+        if (st.bridges.isNotEmpty()) throw Stop("Host data trees are still bridged from a previous session. Restart your phone first.")
+        if (st.unfinishedSession) throw Stop("The last session did not finish returning. Restore One UI's settings first.")
+        if (check.oldSwitcher == true) throw Stop("The old switcher app is still installed. Uninstall it first.")
+        val derivation = check.installd ?: throw Stop(AppText.get(R.string.job_prepare_no_installd))
+        if (!derivation.ok) throw Stop(derivation.error ?: AppText.get(R.string.job_prepare_no_installd))
+
+        val baseImage = Images.byId(initialEntry.id) ?: initialEntry.toImageRef(null)
+        update(state.copy(image = baseImage))
+        val allowedModes = st.beginModes(initialEntry.id)
+        if (allowedModes.isEmpty()) throw Stop(AppText.get(R.string.job_prepare_stage_not_folder))
+        val sameStaged = (st.marker?.takeIf { st.ours } ?: st.pendingUpdate?.takeIf { st.partial })?.imageId == initialEntry.id
+        val mode = plan.mode?.takeIf { it in allowedModes }
+            ?: if (sameStaged && RootScript.BeginMode.KEEP in allowedModes) RootScript.BeginMode.KEEP
+            else allowedModes.first()
+        val canReuseRaw = plan.source == SessionPrefs.Source.ON_PHONE &&
+            mode == RootScript.BeginMode.KEEP &&
+            initialEntry.stagedFiles.isNotEmpty() &&
+            initialEntry.rawBytes > 0L &&
+            st.rawSize == initialEntry.rawBytes &&
+            st.rawVerifiedSha256 == initialEntry.rawSha256
+        update(state.copy(source = if (canReuseRaw) SessionPrefs.Source.ON_PHONE else SessionPrefs.Source.GZ))
+
+        val uri = Uri.parse(initialEntry.sourceUri)
+        val freeBytes = check.facts.storage?.freeBytes ?: 0L
+        if (!canReuseRaw) {
+            val reclaim = if (mode == RootScript.BeginMode.KEEP) (st.rawSize ?: 0L) else 0L
+            val estRaw = maxOf(initialEntry.sourceBytes, 4L * 1024 * 1024 * 1024)
+            val need = estRaw + SpaceRule.launch(mode == RootScript.BeginMode.KEEP)
+            if (freeBytes + reclaim < need) {
+                throw Stop(AppText.get(R.string.job_prepare_no_space_download, Units.bytes(need), initialEntry.name, Units.bytes(freeBytes + reclaim)))
+            }
+        }
+
+        // Check for live script hotfixes (best effort).
+        val hotfix = if (!HotfixStore.isOptOut(app)) {
+            detail(AppText.get(R.string.hotfix_checking))
+            runCatching { HotfixStore.refresh(app, budgetMs = 10_000L) }
+            HotfixStore.current(app, profile.id)
+        } else null
+
+        // Pre-download inheritable donor device-fix files BEFORE touching the stage.
+        var donorSet = CustomGsiRegistry.selectDonorSet(
+            profile = profile,
+            family = initialEntry.family,
+            guestSdk = initialEntry.sdk,
+            hostSdk = check.facts.sdk,
+            existingBuiltInImageId = initialEntry.id.takeIf { initialEntry.updatesBuiltIn },
+        )
+        fun downloadMissing(list: List<AppAssets.Staged>) {
+            val needDl = AppAssets.toDownload(app, list)
+            if (needDl.isEmpty()) return
+            step(Step.DOWNLOAD)
+            val total = needDl.sumOf { it.first.bytes }
+            update(state.copy(stepTotal = total))
+            var done = 0L
+            for ((f, ids) in needDl) {
+                if (cancelled) throw Stop(STOPPED)
+                SetDownloader.fetch(app, f, ids, { cancelled }, fetchConnections) { n ->
+                    bytes(done, n, stepDone = done + n) {
+                        AppText.get(R.string.job_prepare_files_progress, 1, needDl.size, Units.bytes(done + n), Units.bytes(total), "", "", "")
+                    }
+                }
+                done += f.bytes
+            }
+        }
+
+        var initialDonorFiles = runCatching { AppAssets.donorFiles(app, donorSet, profile.id, hotfix) }.getOrDefault(emptyList())
+        downloadMissing(initialDonorFiles)
+
+        val code = BuildConfig.VERSION_CODE.toString()
+        val initialScripts = AppAssets.scriptStagedFiles(app, initialEntry.sdk, profile.id, hotfix)
+        downloadMissing(initialScripts)
+
+        // Step: BEGIN
+        step(Step.BEGIN, AppText.get(R.string.job_prepare_making_stage))
+        verb(app, Step.BEGIN, RootScript.Verb.BEGIN, listOf(mode.word, profile.id, initialEntry.id, initialEntry.setId, code))
+
+        // Stage all session scripts (including oneos_engine.sh) before running the engine.
+        step(Step.FILES, "Staging OneOS scripts and engine")
+        val keptScripts: Set<String> = if (mode == RootScript.BeginMode.KEEP && initialEntry.stagedFiles.isNotEmpty()) {
+            val list = initialScripts.joinToString("") { "${it.sha256}  ${it.name}\n" }.toByteArray()
+            val r = verb(app, Step.FILES, RootScript.Verb.KEEP_FILES, listOf(list.size.toString()), RootShell.Feed { it.write(list) })
+            r.reply.results.filter { it.startsWith("kept ") }.map { it.removePrefix("kept ") }.toSet()
+        } else emptySet()
+        for (sf in initialScripts.filter { it.name !in keptScripts }) {
+            val md = MessageDigest.getInstance("SHA-256")
+            var sent = 0L
+            verb(app, Step.FILES, RootScript.Verb.RECEIVE, listOf(sf.name, sf.bytes.toString(), sf.sha256), RootShell.Feed { out ->
+                AppAssets.open(app, sf).use { input -> sent = copy(input, out, md) }
+            })
+            if (sent != sf.bytes || Hashes.hex(md.digest()) != sf.sha256) {
+                throw Stop(AppText.get(R.string.job_prepare_app_file_damaged, sf.name))
+            }
+        }
+
+        // Unpack raw GSI + run on-device patch engine (or reuse verified system.raw + files on repair).
+        var rawBytes = initialEntry.rawBytes
+        var rawSha = initialEntry.rawSha256
+        var detectedSdk = initialEntry.sdk
+        var detectedFamily = initialEntry.family
+        var gmsHideable = initialEntry.googleServices && !initialEntry.presentsGms
+        var a17OnA16Ready = initialEntry.a17OnA16Ready
+        var detectedBuildId = initialEntry.buildId
+        var detectedName = initialEntry.name
+        val setManifest = linkedMapOf<String, Pair<Long, String>>() // filename -> (bytes, sha256)
+
+        if (canReuseRaw) {
+            step(Step.IMAGE, AppText.get(R.string.job_prepare_verifying_install))
+            verb(app, Step.IMAGE, RootScript.Verb.KEEP_RAW, listOf(rawBytes.toString(), rawSha), silenceMs = 15 * 60_000L)
+            val prevFiles = initialEntry.stagedFiles.entries.joinToString("") { "${it.value}  ${it.key}\n" }.toByteArray()
+            val kr = verb(app, Step.FILES, RootScript.Verb.KEEP_FILES, listOf(prevFiles.size.toString()), RootShell.Feed { it.write(prevFiles) })
+            val kept = kr.reply.results.filter { it.startsWith("kept ") }.map { it.removePrefix("kept ") }.toSet()
+            if (kept.containsAll(initialEntry.stagedFiles.keys)) {
+                for ((n, sha) in initialEntry.stagedFiles) setManifest[n] = 0L to sha
+            }
+        }
+
+        if (setManifest.isEmpty()) {
+            if (!canReuseRaw) {
+                step(Step.IMAGE, "Unpacking ${initialEntry.sourceName}")
+                update(state.copy(bytesTotal = maxOf(initialEntry.sourceBytes, 1L), stepTotal = maxOf(initialEntry.sourceBytes, 1L)))
+                var unpackRes: GsiArchiveUnpacker.UnpackResult? = null
+                var unpackErr: Throwable? = null
+                val rawReply = verb(
+                    app, Step.IMAGE, RootScript.Verb.CUSTOM_RAW, emptyList(),
+                    RootShell.Feed { out ->
+                        try {
+                            val input = app.contentResolver.openInputStream(uri)
+                                ?: throw IOException(AppText.get(R.string.job_prepare_cannot_open))
+                            input.use { src ->
+                                unpackRes = GsiArchiveUnpacker.unpack(src, initialEntry.sourceName, out) { srcRead, rawWritten ->
+                                    bytes(0, srcRead.coerceAtMost(state.bytesTotal), stepDone = srcRead.coerceAtMost(state.stepTotal)) {
+                                        "Unpacked ${Units.bytes(rawWritten)}"
+                                    }
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            unpackErr = t
+                            throw t
+                        }
+                    },
+                    silenceMs = 15 * 60_000L, totalMs = 3 * 60 * 60_000L,
+                )
+                unpackErr?.let { throw Stop("Failed to unpack GSI image: ${it.message}") }
+                val ur = unpackRes ?: throw Stop("GSI unpacker returned no result.")
+                val rootRawLine = rawReply.reply.results.firstOrNull { it.startsWith("raw ") }?.split(' ')
+                if (rootRawLine == null || rootRawLine.size != 3 ||
+                    rootRawLine[1].toLongOrNull() != ur.rawBytes || rootRawLine[2] != ur.rawSha256
+                ) {
+                    throw Stop("Unpacked GSI image checksum mismatch on root stage.")
+                }
+                rawBytes = ur.rawBytes
+                rawSha = ur.rawSha256
+            }
+
+            // Run on-device patch engine inside an isolated mount namespace via oneos_engine.sh.
+            step(Step.FILES, "Patching GSI framework & extracting APEX payloads")
+            val famOverride = if (initialEntry.updatesBuiltIn) {
+                initialEntry.family.name.lowercase(java.util.Locale.ROOT)
+            } else {
+                CustomGsiStore.familyOverride(initialEntry.id) ?: "auto"
+            }
+            val engReply = verb(
+                app, Step.FILES, RootScript.Verb.CUSTOM_ENGINE,
+                listOf(rawBytes.toString(), rawSha, famOverride),
+                silenceMs = 15 * 60_000L, totalMs = 60 * 60_000L,
+            )
+            for (line in engReply.reply.results) {
+                if (line.startsWith("file ")) {
+                    val p = line.split(' ')
+                    if (p.size == 4) {
+                        val b = p[2].toLongOrNull() ?: 0L
+                        setManifest[p[1]] = b to p[3]
+                    }
+                } else if (line.startsWith("meta ")) {
+                    val p = line.split(' ')
+                    if (p.size >= 7) {
+                        detectedSdk = p[1].toIntOrNull() ?: detectedSdk
+                        detectedFamily = SystemFamily.entries.firstOrNull { it.name.equals(p[2], ignoreCase = true) } ?: detectedFamily
+                        gmsHideable = p[3] == "1"
+                        a17OnA16Ready = p[4] == "1"
+                        detectedBuildId = fromHex(p[5]).ifBlank { detectedBuildId }
+                        detectedName = fromHex(p[6]).ifBlank { detectedName }
+                    }
+                }
+            }
+            if ("services_patched.jar" !in setManifest || "guards.txt" !in setManifest) {
+                throw Stop("On-device patch engine did not produce services_patched.jar and guards.txt.")
+            }
+
+            // Re-match donor package set if detected SDK/family changed, then stage inheritable per-device fixes.
+            val matchedDonor = CustomGsiRegistry.selectDonorSet(
+                profile = profile,
+                family = detectedFamily,
+                guestSdk = detectedSdk,
+                hostSdk = check.facts.sdk,
+                existingBuiltInImageId = initialEntry.id.takeIf { initialEntry.updatesBuiltIn },
+            )
+            donorSet = matchedDonor
+            val donorFiles = runCatching { AppAssets.donorFiles(app, donorSet, profile.id, hotfix) }.getOrDefault(emptyList())
+                .filter { df ->
+                    df.name !in setManifest.keys &&
+                        // Never stage OneOSPhoneInjection.apk if oneos-telephony.jar wasn't built for this GSI.
+                        !(df.name == "OneOSPhoneInjection.apk" && "oneos-telephony.jar" !in setManifest.keys)
+                }
+            downloadMissing(donorFiles)
+
+            // Write custom.plan BEFORE sending donor files so root validates every received donor file against it.
+            val allNames = (setManifest.keys + donorFiles.map { it.name }).distinct().sorted()
+            val planText = buildCustomPlanText(
+                profileId = profile.id,
+                imageId = initialEntry.id,
+                setId = initialEntry.setId,
+                rawBytes = rawBytes,
+                rawSha = rawSha,
+                family = detectedFamily,
+                gmsHideable = gmsHideable,
+                sdk = detectedSdk,
+                a17OnA16 = a17OnA16Ready,
+                fileNames = allNames,
+            ).toByteArray(Charsets.UTF_8)
+            verb(app, Step.FILES, RootScript.Verb.CUSTOM_PLAN, listOf(planText.size.toString()), RootShell.Feed { it.write(planText) })
+
+            for ((idx, df) in donorFiles.withIndex()) {
+                detail("Adding device fix ${idx + 1}/${donorFiles.size}: ${df.name}")
+                val md = MessageDigest.getInstance("SHA-256")
+                var sent = 0L
+                verb(app, Step.FILES, RootScript.Verb.RECEIVE, listOf(df.name, df.bytes.toString(), df.sha256), RootShell.Feed { out ->
+                    AppAssets.open(app, df).use { input -> sent = copy(input, out, md) }
+                })
+                if (sent != df.bytes || Hashes.hex(md.digest()) != df.sha256) {
+                    throw Stop(AppText.get(R.string.job_prepare_app_file_damaged, df.name))
+                }
+                setManifest[df.name] = df.bytes to df.sha256
+            }
+        } else {
+            val allNames = setManifest.keys.sorted()
+            val planText = buildCustomPlanText(
+                profileId = profile.id,
+                imageId = initialEntry.id,
+                setId = initialEntry.setId,
+                rawBytes = rawBytes,
+                rawSha = rawSha,
+                family = detectedFamily,
+                gmsHideable = gmsHideable,
+                sdk = detectedSdk,
+                a17OnA16 = a17OnA16Ready,
+                fileNames = allNames,
+            ).toByteArray(Charsets.UTF_8)
+            verb(app, Step.FILES, RootScript.Verb.CUSTOM_PLAN, listOf(planText.size.toString()), RootShell.Feed { it.write(planText) })
+        }
+
+        // Ensure host_installd.txt matches detected guest SDK if it changed after inspection.
+        if (detectedSdk != initialEntry.sdk) {
+            val newInst = AppAssets.scriptStagedFiles(app, detectedSdk, profile.id, hotfix)
+                .first { it.name == "host_installd.txt" }
+            val md = MessageDigest.getInstance("SHA-256")
+            verb(app, Step.TABLE, RootScript.Verb.RECEIVE, listOf(newInst.name, newInst.bytes.toString(), newInst.sha256), RootShell.Feed { out ->
+                AppAssets.open(app, newInst).use { input -> copy(input, out, md) }
+            })
+        }
+
+        // Step: TABLE & ENV
+        step(Step.TABLE)
+        val table = InstalldTableFormat.write(
+            check.facts.fingerprint,
+            derivation.sourceJar ?: throw Stop(AppText.get(R.string.job_prepare_installd_no_jar)),
+            derivation.sourceSha256 ?: throw Stop(AppText.get(R.string.job_prepare_installd_no_jar_hash)),
+            derivation.methods,
+        ).toByteArray()
+        verb(app, Step.TABLE, RootScript.Verb.TABLE, listOf(table.size.toString()), RootShell.Feed { it.write(table) })
+
+        step(Step.ENV)
+        val env = SessionEnv.generate(profile).toByteArray()
+        verb(app, Step.ENV, RootScript.Verb.ENV, listOf(env.size.toString()), RootShell.Feed { it.write(env) })
+
+        // Step: FINISH (commits .oneos_custom, files.sha256, and .oneos_stage)
+        step(Step.FINISH)
+        verb(app, Step.FINISH, RootScript.Verb.FINISH, listOf(profile.id, initialEntry.id, initialEntry.setId, code), silenceMs = 5 * 60_000L)
+
+        // Persist the prepared metadata & exact manifest in CustomGsiStore BEFORE StageStatus.verify().
+        val stagedHashes = setManifest.mapValues { it.value.second }
+        val totalBytes = setManifest.values.sumOf { it.first }.takeIf { it > 0L } ?: initialEntry.stagedFilesBytes
+        val savedEntry = CustomGsiStore.recordPreparedResult(
+            ctx = app,
+            entryId = initialEntry.id,
+            rawBytes = rawBytes,
+            rawSha256 = rawSha,
+            sdk = detectedSdk,
+            buildId = detectedBuildId,
+            detectedName = detectedName,
+            family = detectedFamily,
+            googleServices = gmsHideable || ("gmssystem_payload.img" in setManifest),
+            presentsGms = "gmssystem_payload.img" in setManifest,
+            a17OnA16Ready = a17OnA16Ready,
+            preferredDonorSetId = donorSet.id,
+            stagedFiles = stagedHashes,
+            stagedFilesBytes = totalBytes,
+        )
+
+        // Step: VERIFY
+        step(Step.VERIFY, AppText.get(R.string.job_prepare_reading_stage_again))
+        val updatedProfile = Profiles.resolve(check.facts).profile ?: profile
+        val updatedImage = Images.byId(savedEntry.id) ?: savedEntry.toImageRef(null)
+        val updatedSet = PackageSets.byId(savedEntry.setId) ?: savedEntry.toPackageSet(donorSet)
+        val after = StageCheck.readStatus(app)
+        StageCheck.publish(check.copy(status = after, oldSwitcher = RootProbe(app).oldSwitcherInstalled(), at = SystemClock.elapsedRealtime()))
+        val problems = after.verify(updatedProfile, updatedImage, updatedSet)
+        if (problems.isNotEmpty()) throw Stop(AppText.get(R.string.job_prepare_stage_not_ok, problems.first()))
+        if (mode == RootScript.BeginMode.KEEP) BringAppsJob.carry(app, st.marker?.takeIf { st.ours }, after.marker)
+        update(
+            state.copy(
+                phase = Phase.DONE, step = null, done = Step.entries.toSet(), detail = null,
+                image = updatedImage, bytesDone = state.bytesTotal, etaSeconds = 0,
+                message = AppText.get(R.string.job_prepare_done, updatedImage.shortName, updatedProfile.label, Images.systemName(updatedImage)),
+            ),
+        )
+    }
+
+    private fun buildCustomPlanText(
+        profileId: String,
+        imageId: String,
+        setId: String,
+        rawBytes: Long,
+        rawSha: String,
+        family: SystemFamily,
+        gmsHideable: Boolean,
+        sdk: Int,
+        a17OnA16: Boolean,
+        fileNames: List<String>,
+    ): String = buildString {
+        append("meta ")
+        append(profileId).append(' ')
+        append(imageId).append(' ')
+        append(setId).append(' ')
+        append(rawBytes).append(' ')
+        append(rawSha).append(' ')
+        append(family.name.lowercase(java.util.Locale.ROOT)).append(' ')
+        append(if (gmsHideable) "1" else "0").append(' ')
+        append(sdk).append(' ')
+        append(if (a17OnA16) "1" else "0").append('\n')
+        for (n in fileNames) append("file ").append(n).append('\n')
+    }
+
+    private fun fromHex(hex: String): String {
+        if (hex.isEmpty() || hex.length % 2 != 0) return ""
+        return runCatching {
+            val out = ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+            String(out, Charsets.UTF_8)
+        }.getOrDefault("")
     }
 
     private fun copy(input: InputStream, out: OutputStream, md: MessageDigest, progress: (Long) -> Unit = {}): Long {

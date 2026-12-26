@@ -58,13 +58,21 @@ open class SystemsActivity : ToolbarActivity() {
     override fun createFragment(): Fragment = SystemsFragment()
 
     private lateinit var pick: ActivityResultLauncher<Unit>
+    private lateinit var pickCustomGsi: ActivityResultLauncher<Unit>
 
     /** The system whose "I have the file" opened the picker (kept across recreation). */
     private var pickFor: String? = null
 
+    /** The image id for a custom GSI update pick (null = add a brand-new custom GSI). */
+    private var customPickFor: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         pick = registerForActivityResult(SystemsNav.OpenGz()) { uri -> if (uri != null) picked(uri) }
+        pickCustomGsi = registerForActivityResult(CustomGsiDialogs.OpenGsiDocument()) { uri ->
+            if (uri != null) pickedCustomGsi(uri)
+        }
         pickFor = savedInstanceState?.getString(KEY_PICK_FOR)
+        customPickFor = savedInstanceState?.getString(KEY_CUSTOM_PICK_FOR)
         super.onCreate(savedInstanceState)
         ArtworkTransitions.prepare(this)
         toolbarLayout.setAdaptiveMarginProvider(dev.oneuiproject.oneui.widget.AdaptiveCoordinatorLayout.MARGIN_PROVIDER_ZERO)
@@ -92,6 +100,47 @@ open class SystemsActivity : ToolbarActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         pickFor?.let { outState.putString(KEY_PICK_FOR, it) }
+        customPickFor?.let { outState.putString(KEY_CUSTOM_PICK_FOR, it) }
+    }
+
+    override fun onCreateOptionsMenu(menu: android.view.Menu): Boolean {
+        menu.add(0, 901, 0, R.string.custom_gsi_add_action).apply {
+            setIcon(OuiIcons.drawable.ic_oui_add)
+            setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+        }
+        return super.onCreateOptionsMenu(menu)
+    }
+
+    override fun onOptionsItemSelected(item: android.view.MenuItem): Boolean {
+        if (item.itemId == 901) {
+            chooseCustomGsi(null)
+            return true
+        }
+        return super.onOptionsItemSelected(item)
+    }
+
+    /** Opens the file picker to add a new custom GSI ([targetImageId] == null) or update an existing one. */
+    fun chooseCustomGsi(targetImageId: String?) {
+        customPickFor = targetImageId
+        try {
+            pickCustomGsi.launch(Unit)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.fix_no_app, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun pickedCustomGsi(uri: Uri) {
+        val info = CustomGsiDialogs.queryPickedFile(this, uri)
+        val frag = supportFragmentManager.findFragmentById(R.id.fragment_container) as? SystemsFragment
+        val prof = frag?.currentProfile()
+        val targetId = customPickFor
+        if (targetId == null) {
+            CustomGsiDialogs.showAddCustomGsiDialog(this, info, prof) { frag?.refreshCatalog() }
+        } else {
+            val targetImage = Images.byId(targetId) ?: return
+            val staged = StageCheck.state.result?.status?.let { st -> st.ours && st.marker?.imageId == targetId } == true
+            CustomGsiDialogs.confirmAndStartGsiUpdate(this, targetImage, info, prof, staged) { frag?.refreshCatalog() }
+        }
     }
 
     fun setBarTitle(text: CharSequence) {
@@ -128,6 +177,7 @@ open class SystemsActivity : ToolbarActivity() {
 
     private companion object {
         const val KEY_PICK_FOR = "pick_for"
+        const val KEY_CUSTOM_PICK_FOR = "custom_pick_for"
     }
 }
 
@@ -529,6 +579,13 @@ class SystemsFragment : Fragment() {
         }
     }
 
+    internal fun currentProfile(): PhoneProfile? = profile
+
+    internal fun refreshCatalog() {
+        lastKey = null
+        redraw(force = true)
+    }
+
     private fun redraw(force: Boolean = false) {
         if (navigatingAway) return
         val root = view ?: return
@@ -542,6 +599,7 @@ class SystemsFragment : Fragment() {
         val key = listOf(
             p?.id, profileRead, check.busy, check.result?.at, prep.phase, prep.image?.id,
             picked?.uri, picked?.sha256, jobsBusy, resources.configuration.screenWidthDp,
+            com.fahadali.oneos.core.model.CustomGsiRegistry.allEntries(),
         )
         if (key == lastKey && root.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.systems_carousel).adapter != null) return
         lastKey = key
@@ -608,7 +666,11 @@ class SystemsFragment : Fragment() {
             CatalogEntry(color.name, color, R.drawable.os_coloros, available.any { it.id == color.id }),
             CatalogEntry(nothing.name, nothing, R.drawable.os_nothing, available.any { it.id == nothing.id }),
             CatalogEntry(pixel.name, pixel, R.drawable.os_pixel, available.any { it.id == pixel.id }),
-        )
+        ) + com.fahadali.oneos.core.model.CustomGsiRegistry.allEntries()
+            .filter { !it.updatesBuiltIn }
+            .mapNotNull { ce ->
+                Images.byId(ce.id)?.let { img -> CatalogEntry(img.name, img, 0, true) }
+            }
 
 
         currentEntries = entries
@@ -725,8 +787,11 @@ class SystemsFragment : Fragment() {
             if (entry.art != 0) bindArtwork(entry.art) else bind(image)
         }
         val badge = v.findViewById<TextView>(R.id.systems_badge)
+        val customEntry = image?.let { com.fahadali.oneos.core.model.CustomGsiRegistry.byImageId(it.id) }
         badge.text = getString(when {
             !entry.supported -> R.string.catalog_unsupported
+            customEntry?.updatesBuiltIn == true -> R.string.custom_gsi_badge_updated
+            customEntry != null -> R.string.custom_gsi_badge_custom
             p?.choice(image?.id.orEmpty())?.tested == true -> R.string.catalog_optimised
             else -> R.string.catalog_experimental
         })
@@ -768,17 +833,38 @@ class SystemsFragment : Fragment() {
                 }
                 when {
                     setUp && !settingUp -> {
+                        menu.add(R.string.custom_gsi_update_action).setOnMenuItemClickListener { (host as? SystemsActivity)?.chooseCustomGsi(image.id); true }
                         menu.add(R.string.manage_start_fresh).setOnMenuItemClickListener { SystemManage.confirmStartFresh(host, image); true }
                         menu.add(getString(R.string.manage_remove, image.name)).setOnMenuItemClickListener { SystemManage.confirmRemove(host, image); true }
                         details()
                     }
                     savedCopy != null -> {
+                        menu.add(R.string.custom_gsi_update_action).setOnMenuItemClickListener { (host as? SystemsActivity)?.chooseCustomGsi(image.id); true }
                         menu.add(getString(R.string.manage_delete_saved, image.name)).setOnMenuItemClickListener { SystemManage.confirmDeleteSaved(host, image, savedCopy); true }
                         details()
                     }
                     else -> {
-                        menu.add(R.string.systems_download).setOnMenuItemClickListener { SystemsNav.download(host, image); true }
-                        menu.add(R.string.systems_have_file).setOnMenuItemClickListener { (host as? SystemsActivity)?.choose(image.id); true }
+                        if (customEntry == null || customEntry.updatesBuiltIn) {
+                            menu.add(R.string.systems_download).setOnMenuItemClickListener { SystemsNav.download(host, image); true }
+                        }
+                        menu.add(R.string.custom_gsi_update_action).setOnMenuItemClickListener { (host as? SystemsActivity)?.chooseCustomGsi(image.id); true }
+                        if (customEntry?.updatesBuiltIn == true) {
+                            menu.add(R.string.custom_gsi_reset_official).setOnMenuItemClickListener {
+                                com.fahadali.oneos.session.CustomGsiStore.resetBuiltInGsiUpdate(ctx, image.id)
+                                Toast.makeText(ctx, getString(R.string.custom_gsi_reset_done, image.name), Toast.LENGTH_LONG).show()
+                                refreshCatalog()
+                                true
+                            }
+                        } else if (customEntry != null) {
+                            menu.add(R.string.custom_gsi_remove_catalog).setOnMenuItemClickListener {
+                                com.fahadali.oneos.session.CustomGsiStore.removeCustomGsi(ctx, image.id)
+                                Toast.makeText(ctx, getString(R.string.custom_gsi_removed_done, image.name), Toast.LENGTH_LONG).show()
+                                refreshCatalog()
+                                true
+                            }
+                        } else {
+                            menu.add(R.string.systems_have_file).setOnMenuItemClickListener { (host as? SystemsActivity)?.choose(image.id); true }
+                        }
                         menu.add(R.string.systems_phone_status).setOnMenuItemClickListener {
                             startActivity(Intent(ctx, MainActivity::class.java).putExtra("system_detail", true)); true
                         }
@@ -845,9 +931,14 @@ class SystemsFragment : Fragment() {
             }
             else -> {
                 // The file of this system is already picked (0.4.49): Set up starts the setup, not another pick.
-                val ready = profile?.let { FixActions.pickedImage(ctx, it) }?.id == image.id
+                val customReady = customEntry != null && customEntry.sourceUri.isNotBlank()
+                val ready = customReady || profile?.let { FixActions.pickedImage(ctx, it) }?.id == image.id
                 only(getString(R.string.catalog_set_up), !jobsBusy) {
-                    if (ready && a != null) FixActions.run(a, FixAction.SET_UP, image) else askDownloaded(image, v.findViewById(R.id.systems_artwork))
+                    if (customReady && a != null) {
+                        PrepareJob.start(a, PrepareJob.Plan(source = SessionPrefs.Source.GZ, targetCustomImageId = image.id))
+                        if (PrepareJob.state.busy) startArtwork(a, Intent(a, SetupProgressActivity::class.java).putExtra(SetupProgressActivity.EXTRA_IMAGE, image.id), v.findViewById(R.id.systems_artwork))
+                    } else if (ready && a != null) FixActions.run(a, FixAction.SET_UP, image)
+                    else askDownloaded(image, v.findViewById(R.id.systems_artwork))
                 }
             }
         }

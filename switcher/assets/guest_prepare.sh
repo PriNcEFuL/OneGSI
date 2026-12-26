@@ -353,7 +353,12 @@ if ! mount | grep -q "$ROOTFS "; then
         echo "WARNING: could not confirm that $LOOP is read-only (sysfs)"
     fi
     echo "Using LOOP: $LOOP (read-only)"
-    $BB mount -t ext4 -o ro "$LOOP" "$ROOTFS"
+    if [ "$($BB od -An -j 1024 -N 4 -tx1 "$STAGE/system.raw" 2>/dev/null | tr -d ' \n')" = e2e1f5e0 ]; then
+        echo "Mounting system.raw as EROFS (read-only)"
+        $BB mount -t erofs -o ro "$LOOP" "$ROOTFS"
+    else
+        $BB mount -t ext4 -o ro "$LOOP" "$ROOTFS"
+    fi
 fi
 
 # /system_ext as its own mount (vivo OriginOS, 0.4.59). Its boot classpath has
