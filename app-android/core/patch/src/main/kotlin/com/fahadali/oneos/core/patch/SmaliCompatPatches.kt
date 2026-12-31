@@ -1037,7 +1037,7 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
                 var body = text.substring(start, end)
                 val locM = Regex("""^    \.locals 7$""", RegexOption.MULTILINE).find(body)
                 val limitRe = Regex(
-                    """(    invoke-static \{\}, Landroid/hardware/Camera;->shouldExposeAuxCamera\(\)Z\n+    move-result )v1(\n.*?    const/4 v2, 0x2\n+)    if-eqz v1, :cond_0\n+(    iget-object v1, p0, Landroid/hardware/camera2/CameraManager\$CameraManagerGlobal;->mDeviceStatus:Landroid/util/ArrayMap;\n+    invoke-virtual \{v1\}, Landroid/util/ArrayMap;->size\(\)I\n+    move-result v1\n)\n    goto :goto_0\n+    :cond_0\n    move v1, v2\n(\n.*?    :goto_0\n)""",
+                    """(    invoke-static \{\}, Landroid/hardware/Camera;->shouldExposeAuxCamera\(\)Z\n+    move-result )v1(\n.*?    const/4 v2, 0x2\n+)    if-eqz v1, :cond_0\n+(    iget-object v1, p0, Landroid/hardware/camera2/CameraManager\${'$'}CameraManagerGlobal;->mDeviceStatus:Landroid/util/ArrayMap;\n+    invoke-virtual \{v1\}, Landroid/util/ArrayMap;->size\(\)I\n+    move-result v1\n)\n    goto :goto_0\n+    :cond_0\n    move v1, v2\n(\n.*?    :goto_0\n)""",
                     RegexOption.DOT_MATCHES_ALL,
                 )
                 val key = "    check-cast v6, Landroid/hardware/camera2/CameraManager\$CameraManagerGlobal\$DeviceCameraInfo;\n"
