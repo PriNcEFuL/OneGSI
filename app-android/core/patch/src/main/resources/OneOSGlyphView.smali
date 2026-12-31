@@ -16,6 +16,8 @@
 
 .field private placed:Z
 
+.field private km:Landroid/app/KeyguardManager;
+
 .field private final stroke:Landroid/graphics/Paint;
 
 
@@ -228,6 +230,8 @@
 
     check-cast v3, Landroid/app/KeyguardManager;
 
+    iput-object v3, p0, Lcom/oneos/glyph/OneOSGlyphView;->km:Landroid/app/KeyguardManager;
+
     if-eqz v3, :cond_3
 
     iget-boolean v4, p0, Lcom/oneos/glyph/OneOSGlyphView;->placed:Z
@@ -284,6 +288,38 @@
 
 
 # virtual methods
+.method public updateVisibility()V
+    .locals 3
+
+    iget-boolean v0, p0, Lcom/oneos/glyph/OneOSGlyphView;->placed:Z
+
+    const/4 v1, 0x4
+
+    if-eqz v0, :cond_hide
+
+    iget-object v0, p0, Lcom/oneos/glyph/OneOSGlyphView;->km:Landroid/app/KeyguardManager;
+
+    if-eqz v0, :cond_hide
+
+    invoke-virtual {v0}, Landroid/app/KeyguardManager;->isKeyguardLocked()Z
+
+    move-result v2
+
+    if-eqz v2, :cond_hide
+
+    const/4 v1, 0x0
+
+    :cond_hide
+    invoke-virtual {p0, v1}, Lcom/oneos/glyph/OneOSGlyphView;->setVisibility(I)V
+
+    if-nez v1, :cond_done
+
+    invoke-virtual {p0}, Lcom/oneos/glyph/OneOSGlyphView;->bringToFront()V
+
+    :cond_done
+    return-void
+.end method
+
 .method protected onDraw(Landroid/graphics/Canvas;)V
     .locals 5
 
@@ -294,6 +330,24 @@
     return-void
 
     :cond_0
+    iget-object v0, p0, Lcom/oneos/glyph/OneOSGlyphView;->km:Landroid/app/KeyguardManager;
+
+    if-eqz v0, :cond_ret_hide
+
+    invoke-virtual {v0}, Landroid/app/KeyguardManager;->isKeyguardLocked()Z
+
+    move-result v0
+
+    if-nez v0, :cond_draw
+
+    :cond_ret_hide
+    const/4 v0, 0x4
+
+    invoke-virtual {p0, v0}, Lcom/oneos/glyph/OneOSGlyphView;->setVisibility(I)V
+
+    return-void
+
+    :cond_draw
     invoke-virtual {p0}, Lcom/oneos/glyph/OneOSGlyphView;->getWidth()I
 
     move-result v0

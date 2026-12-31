@@ -39,7 +39,7 @@
 
     iget-object v0, p0, Lcom/oneos/glyph/OneOSGlyphView$2;->this$0:Lcom/oneos/glyph/OneOSGlyphView;
 
-    invoke-virtual {v0}, Lcom/oneos/glyph/OneOSGlyphView;->bringToFront()V
+    invoke-virtual {v0}, Lcom/oneos/glyph/OneOSGlyphView;->updateVisibility()V
 
     return-void
 .end method
