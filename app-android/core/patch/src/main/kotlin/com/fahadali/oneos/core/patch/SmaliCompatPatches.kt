@@ -1583,26 +1583,75 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
     }
 
     /**
-     * Enables software auto-brightness (`mAutoBrightnessAvailable`) on every GSI by returning
-     * `true` from `DisplayDeviceConfig.isAutoBrightnessAvailable()Z` when present.
+     * Enables software auto-brightness (`mAutoBrightnessAvailable`) on every GSI and tunes
+     * `DisplayDeviceConfig` debounce & ramp speeds so brightness adjusts smoothly instead of
+     * snapping in large delayed jumps (e.g. 0% -> 30% after a 4s stall).
      */
     fun applyAutoBrightnessAvailable(ws: DexJarWorkspace): Boolean {
         val type = "Lcom/android/server/display/DisplayDeviceConfig;"
         val text = ws.readClass(type) ?: return false
         val lines = text.split("\n").toMutableList()
-        val bounds = SmaliEdit.findMethodBounds(lines) {
-            Regex("""^\.method (?:public |private |protected |final )*isAutoBrightnessAvailable\(\)Z$""").matches(it)
-        } ?: return false
-        SmaliEdit.ensureMinLocals(lines, bounds.first, bounds.second, 1)
-        val at = SmaliEdit.firstCodeIndex(lines, bounds.first, bounds.second)
-        lines.addAll(
-            at,
+        var changed = false
+
+        fun forceReturn(sigRegex: Regex, body: List<String>, minLocals: Int) {
+            val bounds = SmaliEdit.findMethodBounds(lines) { sigRegex.matches(it) } ?: return
+            SmaliEdit.ensureMinLocals(lines, bounds.first, bounds.second, minLocals)
+            val at = SmaliEdit.firstCodeIndex(lines, bounds.first, bounds.second)
+            lines.addAll(at, body)
+            changed = true
+        }
+
+        // Expose software auto-brightness availability in system_server.
+        forceReturn(
+            Regex("""^\.method (?:public |private |protected |final )*isAutoBrightnessAvailable\(\)Z$"""),
             listOf(
                 "    # OneGSI: expose Adaptive brightness on all GSIs with a hardware light sensor.",
                 "    const/4 v0, 0x1",
                 "    return v0",
             ),
+            minLocals = 1,
         )
+        // Brightening debounce: 4000 ms -> 1000 ms for responsive reaction.
+        forceReturn(
+            Regex("""^\.method (?:public |private |protected |final )*getAutoBrightnessBrighteningLightDebounce\(\)J$"""),
+            listOf(
+                "    # OneGSI: faster brightening response (1000 ms).",
+                "    const-wide/16 v0, 0x3e8",
+                "    return-wide v0",
+            ),
+            minLocals = 2,
+        )
+        // Darkening debounce: 8000 ms -> 2000 ms.
+        forceReturn(
+            Regex("""^\.method (?:public |private |protected |final )*getAutoBrightnessDarkeningLightDebounce\(\)J$"""),
+            listOf(
+                "    # OneGSI: responsive darkening (2000 ms).",
+                "    const-wide/16 v0, 0x7d0",
+                "    return-wide v0",
+            ),
+            minLocals = 2,
+        )
+        // Smooth fast ramp increase/decrease (0.25f instead of snapping at 0.70f+).
+        forceReturn(
+            Regex("""^\.method (?:public |private |protected |final )*getBrightnessRampFastIncrease\(\)F$"""),
+            listOf(
+                "    # OneGSI: smooth brightening ramp.",
+                "    const/high16 v0, 0x3e800000    # 0.25f",
+                "    return v0",
+            ),
+            minLocals = 1,
+        )
+        forceReturn(
+            Regex("""^\.method (?:public |private |protected |final )*getBrightnessRampFastDecrease\(\)F$"""),
+            listOf(
+                "    # OneGSI: smooth darkening ramp.",
+                "    const/high16 v0, 0x3e800000    # 0.25f",
+                "    return v0",
+            ),
+            minLocals = 1,
+        )
+
+        if (!changed) return false
         ws.updateClass(type, lines.joinToString("\n"))
         return true
     }
