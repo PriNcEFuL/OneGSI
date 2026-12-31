@@ -176,6 +176,8 @@ object GsiPatchOrchestrator {
         }
         runCatching { SmaliCompatPatches.applyBlurNoThermal(servicesWs) }
             .onFailure { warnings += "Blur no-thermal patch skipped: ${it.message}" }
+        runCatching { SmaliCompatPatches.applyAutoBrightnessAvailable(servicesWs) }
+            .onFailure { warnings += "Auto-brightness availability patch skipped: ${it.message}" }
         onProgress(58, "Patching services.jar: reassembling & verifying DEX")
         servicesWs.writePatchedJar(
             File(outDir, "services_patched.jar"),

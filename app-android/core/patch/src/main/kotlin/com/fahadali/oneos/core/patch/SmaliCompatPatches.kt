@@ -1581,4 +1581,29 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
         }
         return true
     }
+
+    /**
+     * Enables software auto-brightness (`mAutoBrightnessAvailable`) on every GSI by returning
+     * `true` from `DisplayDeviceConfig.isAutoBrightnessAvailable()Z` when present.
+     */
+    fun applyAutoBrightnessAvailable(ws: DexJarWorkspace): Boolean {
+        val type = "Lcom/android/server/display/DisplayDeviceConfig;"
+        val text = ws.readClass(type) ?: return false
+        val lines = text.split("\n").toMutableList()
+        val bounds = SmaliEdit.findMethodBounds(lines) {
+            Regex("""^\.method (?:public |private |protected |final )*isAutoBrightnessAvailable\(\)Z$""").matches(it)
+        } ?: return false
+        SmaliEdit.ensureMinLocals(lines, bounds.first, bounds.second, 1)
+        val at = SmaliEdit.firstCodeIndex(lines, bounds.first, bounds.second)
+        lines.addAll(
+            at,
+            listOf(
+                "    # OneGSI: expose Adaptive brightness on all GSIs with a hardware light sensor.",
+                "    const/4 v0, 0x1",
+                "    return v0",
+            ),
+        )
+        ws.updateClass(type, lines.joinToString("\n"))
+        return true
+    }
 }
