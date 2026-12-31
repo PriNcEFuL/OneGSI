@@ -23,6 +23,12 @@ sourceSets {
                 "OneOSSignalPollAosp.smali",
                 "OneOSSignalPoll.smali",
                 "OneOSGuestLock.smali",
+                "OneOSGuestFp.smali",
+                "OneOSUdfps.smali",
+                "OneOSSehTouch.smali",
+                "OneOSFpTouch.smali",
+                "OneOSProx.smali",
+                "OneOSComfortView.smali",
                 "oneui95_floating_add.txt",
             )
         }

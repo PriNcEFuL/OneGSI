@@ -620,7 +620,8 @@ object DexSafetyVerifier {
                     val isAidlSelf = cls.type.startsWith("Landroid/os/IVold") ||
                         cls.type.startsWith("Landroid/os/IInstalld") ||
                         cls.type.startsWith("Landroid/service/gatekeeper/IGateKeeperService") ||
-                        cls.type == "Lcom/android/server/pm/OneOSInstalldProxy;"
+                        cls.type == "Lcom/android/server/pm/OneOSInstalldProxy;" ||
+                        cls.type == "Lcom/android/server/locksettings/OneOSGuestFp;"
                     if (!checkStructure && !checkForbiddenGuards) continue
                     for (method in cls.methods) {
                         val impl = method.implementation ?: continue

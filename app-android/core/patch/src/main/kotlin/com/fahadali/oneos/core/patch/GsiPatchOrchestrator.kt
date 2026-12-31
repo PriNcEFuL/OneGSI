@@ -87,11 +87,55 @@ object GsiPatchOrchestrator {
         SmaliSafetyPatches.applyNoSysRqCrash(servicesWs, required = true)
         SmaliSafetyPatches.applyNoWeaver(servicesWs)
         SmaliSafetyPatches.applyNoBiometricCleanup(servicesWs)
+        val bioRemoveGuard = runCatching { SmaliBiometricPatches.applyNoBiometricRemove(servicesWs) }
+            .onFailure { warnings += "Biometric removal guard skipped: ${it.message}" }
+            .getOrDefault(false)
         SmaliSafetyPatches.applyNoGatekeeper(servicesWs)
-        if (SmaliSafetyPatches.applyGuestLocalLock(servicesWs)) {
+        val guestLocalLock = SmaliSafetyPatches.applyGuestLocalLock(servicesWs)
+        if (guestLocalLock) {
             onProgress(51, "Patching services.jar: enabled guest-only screen lock")
         } else {
             warnings += "Guest screen lock patch skipped (unrecognized LockSettingsService shape)."
+        }
+        val fpChainSteps = mutableListOf<String>()
+        runCatching {
+            if (SmaliBiometricPatches.applyUdfpsLocation(servicesWs)) {
+                fpChainSteps += "patches/guest_udfps_location.py"
+            }
+        }.onFailure { warnings += "UDFPS sensor location patch skipped: ${it.message}" }
+        runCatching {
+            if (SmaliBiometricPatches.applyUdfpsHidlLocation(servicesWs)) {
+                fpChainSteps += "patches/guest_udfps_hidl_location.py"
+            }
+        }.onFailure { warnings += "UDFPS HIDL sensor location patch skipped: ${it.message}" }
+        runCatching {
+            if (SmaliBiometricPatches.applySehTouchAndArm(servicesWs)) {
+                fpChainSteps += "patches/guest_seh_touch.py"
+                fpChainSteps += "patches/guest_seh_arm.py"
+            }
+        }.onFailure { warnings += "SEH optical HBM/touch patch skipped: ${it.message}" }
+        var fpOwnAidl = false
+        var fpOwnHidl = false
+        if (guestLocalLock) {
+            runCatching {
+                val (aidl, hidl) = SmaliBiometricPatches.applyGuestFpOwn(servicesWs)
+                fpOwnAidl = aidl
+                fpOwnHidl = hidl
+                if (aidl) fpChainSteps += "patches/guest_fp_own.py"
+                if (hidl) fpChainSteps += "patches/guest_fp_own_hidl.py"
+            }.onFailure { warnings += "Guest fingerprint uid-90 patch skipped: ${it.message}" }
+            if (fpOwnAidl) {
+                runCatching {
+                    if (SmaliBiometricPatches.applyGuestFaceOwn(servicesWs)) {
+                        fpChainSteps += "patches/guest_face_own.py"
+                    }
+                }.onFailure { warnings += "Guest face uid-90 patch skipped: ${it.message}" }
+                runCatching {
+                    if (SmaliBiometricPatches.applyGuestFpOwnCleanup(servicesWs)) {
+                        fpChainSteps += "patches/guest_fp_own_cleanup.py"
+                    }
+                }.onFailure { warnings += "Guest fingerprint cleanup unguard skipped: ${it.message}" }
+            }
         }
         onProgress(52, "Patching services.jar: pdb, apexd & app-id guards")
         SmaliSafetyPatches.applyPdbGuards(servicesWs)
@@ -124,6 +168,14 @@ object GsiPatchOrchestrator {
         if (inspection.hasVivoServices) {
             SmaliCompatPatches.applyVivoMainServicesHooks(servicesWs)
         }
+        runCatching { SmaliCompatPatches.applyProxHover(servicesWs) }
+            .onFailure { warnings += "Hover proximity patch skipped: ${it.message}" }
+        if (!inspection.hasOplusServices) {
+            runCatching { SmaliCompatPatches.applyComfortViewBridge(servicesWs) }
+                .onFailure { warnings += "Comfort View bridge skipped: ${it.message}" }
+        }
+        runCatching { SmaliCompatPatches.applyBlurNoThermal(servicesWs) }
+            .onFailure { warnings += "Blur no-thermal patch skipped: ${it.message}" }
         onProgress(58, "Patching services.jar: reassembling & verifying DEX")
         servicesWs.writePatchedJar(
             File(outDir, "services_patched.jar"),
@@ -278,6 +330,7 @@ object GsiPatchOrchestrator {
             )
         }
 
+        var radioCapNrApplied = false
         val telephonyJar = File(mntRoot, "system/framework/telephony-common.jar")
         if (telephonyJar.isFile) {
             runCatching {
@@ -286,11 +339,20 @@ object GsiPatchOrchestrator {
                     .onFailure { warnings += "SMSC international patch skipped: ${it.message}" }
                 runCatching { SmaliCompatPatches.applySmsInvalidResponse(ws) }
                     .onFailure { warnings += "SMS error 66 patch skipped: ${it.message}" }
+                runCatching { radioCapNrApplied = SmaliCompatPatches.applyRadioCapNr(ws) }
+                    .onFailure { warnings += "5G NR radio capability patch skipped: ${it.message}" }
                 if (ws.isDirty()) {
                     ws.writePatchedJar(File(outDir, "telephony-common_patched.jar"), File(workDir, "telephony-common"))
                 }
             }.onFailure { warnings += "telephony-common.jar skipped: ${it.message}" }
         }
+
+        // Infinity-X lockscreen fingerprint ring (SystemUI_glyph.apk from the guest's own SystemUI.apk).
+        runCatching {
+            if (SmaliBiometricPatches.buildInfinityXSystemUiGlyphIfCompatible(mntRoot, outDir, workDir)) {
+                onProgress(90, "Built Infinity-X lockscreen fingerprint ring (SystemUI_glyph.apk)")
+            }
+        }.onFailure { warnings += "SystemUI_glyph.apk skipped: ${it.message}" }
 
         if (inspection.oneUiVersion != null && inspection.oneUiVersion >= 90500) {
             File(outDir, "oneui_floating_add.txt").writeText(PatchResources.text("oneui95_floating_add.txt"), Charsets.UTF_8)
@@ -304,7 +366,7 @@ object GsiPatchOrchestrator {
         }
 
         onProgress(94, "Writing guards.txt and verifying checksums")
-        writeGuardsTxt(outDir, voldGvld)
+        writeGuardsTxt(outDir, voldGvld, bioRemoveGuard, fpChainSteps, radioCapNrApplied)
 
         val files = linkedMapOf<String, Pair<Long, String>>()
         outDir.listFiles()?.sortedBy { it.name }?.forEach { f ->
@@ -343,12 +405,27 @@ object GsiPatchOrchestrator {
         )
     }
 
-    private fun writeGuardsTxt(outDir: File, voldGvld: Boolean) {
+    private fun writeGuardsTxt(
+        outDir: File,
+        voldGvld: Boolean,
+        bioRemoveGuard: Boolean,
+        fpChainSteps: List<String>,
+        radioCapNrApplied: Boolean,
+    ) {
         val sb = StringBuilder()
         sb.append("# framework overlays built by OneOS on-device patch engine with the storage, installd, power, sysrq, weaver, biometric, gatekeeper, pdb, apexd, appid15000, nousers, nativeservices, wipesecrets and ksuappid guards, and the secims carve-out (com.sec.imsservice kept in android.uid.system from /system_ext/priv-app/OneOSSecIms only)\n")
         sb.append(RUNTIME_CODES_COMMENT).append('\n')
         sb.append("# charger power from Samsung's charging_type in BatteryService (OneOSChargePower)\n")
         sb.append("# audio threads: SchedulingPolicyService grants real-time priority to the guest audioserver (root) too (patches/guest_sched_policy_root.py)\n")
+        if (bioRemoveGuard) {
+            sb.append("# biometric-remove guard: FingerprintRemovalClient/FaceRemovalClient refused in guest (patches/guest_no_biometric_remove.py)\n")
+        }
+        if (fpChainSteps.isNotEmpty()) {
+            sb.append("# ONEOS_GUEST_FP_CHAIN: ").append(fpChainSteps.joinToString(" ")).append('\n')
+        }
+        if (radioCapNrApplied) {
+            sb.append("# telephony-nr: patches/guest_radio_cap_nr.py\n")
+        }
         if (voldGvld) {
             sb.append("# guest vold name: gvld (vold_patched, service.incremental_patched.so and services_patched.jar)\n")
         }

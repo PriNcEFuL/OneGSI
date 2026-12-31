@@ -4745,9 +4745,12 @@ fi
 # Infinity-X image whose SystemUI is that build; ONEOS_GUEST_GLYPH=0 leaves the image's own.
 if grep -q '^ro\.infinity\.' "$ROOTFS/system/build.prop" 2>/dev/null && [ -f "$STAGE/SystemUI_glyph.apk" ] && [ -f "$QS_APK" ] &&
    [ ! -f "$STAGE/SystemUI_patched.apk" ]; then
+    GLYPH_CUR_SHA=$(sha256sum "$QS_APK" 2>/dev/null | cut -c1-64)
+    GLYPH_META_SHA=$(cut -c1-64 "$STAGE/SystemUI_glyph.sha256" 2>/dev/null || true)
     if [ "${ONEOS_GUEST_GLYPH:-1}" != 1 ]; then
         echo "Infinity-X fingerprint ring left out (ONEOS_GUEST_GLYPH=0)"
-    elif [ "$(sha256sum "$QS_APK" 2>/dev/null | cut -c1-64)" != 6a99684e831f9635738189d39667debe0f8b798012fa4eb622a7cb87ad9b1ddf ]; then
+    elif [ "$GLYPH_CUR_SHA" != 6a99684e831f9635738189d39667debe0f8b798012fa4eb622a7cb87ad9b1ddf ] &&
+         { [ -z "$GLYPH_META_SHA" ] || [ "$GLYPH_CUR_SHA" != "$GLYPH_META_SHA" ]; }; then
         echo "Infinity-X fingerprint ring left out (this image's SystemUI is not the build SystemUI_glyph.apk was made from)"
     else
         chmod 644 "$STAGE/SystemUI_glyph.apk"
@@ -6766,7 +6769,11 @@ if [ -f "$STAGE/telephony-common_patched.jar" ] && [ -f "$ROOTFS/system/framewor
     if [ "$HOST_5G" = 1 ] && [ ! -L "$TC_SRC" ]; then
         TC_SRC_SHA=$($BB sha256sum "$TC_SRC" 2>/dev/null | cut -d' ' -f1)
         TC_EXP_SHA=$(coloros_telephony_nr_expected "$TC_SRC_SHA" 2>/dev/null || true)
-        [ -n "$TC_EXP_SHA" ] || echo "Telephony NR patch: telephony-common_patched.jar $(echo "$TC_SRC_SHA" | cut -c1-12) is not pinned, left as shipped (no NR in allowed network types)"
+        if [ -z "$TC_EXP_SHA" ] && grep -q '^# telephony-nr: patches/guest_radio_cap_nr\.py$' "$STAGE/guards.txt" 2>/dev/null; then
+            echo "Telephony NR patch: on (built into telephony-common_patched.jar)"
+        elif [ -z "$TC_EXP_SHA" ]; then
+            echo "Telephony NR patch: telephony-common_patched.jar $(echo "$TC_SRC_SHA" | cut -c1-12) is not pinned, left as shipped (no NR in allowed network types)"
+        fi
         if [ -n "$TC_EXP_SHA" ]; then
             TC_FRESH=0
             if [ ! -f "$TC_OUT" ] || [ -L "$TC_OUT" ] ||

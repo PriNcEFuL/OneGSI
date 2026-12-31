@@ -7339,7 +7339,13 @@ if [ "$GUEST_OPLUS" != 1 ] && [ "${ONEOS_GUEST_SF_PIN:-1}" != 0 ] && [ -r /sys/c
         sf=0
         if [ \$on = 1 ] && [ \$hz -gt 0 ] && [ \$hz -lt 110 ]; then
             P=\$(pidof system_server | awk '{print \$1}')
-            [ -n \"\$P\" ] && sf=\$(timeout 10 $BB nsenter -t \$P -m /system/bin/sh /data/oneos_genv.sh /system/bin/dumpsys SurfaceFlinger 2>/dev/null | sed -n 's/.*activeMode={id=[0-9]*,.*vsyncRate=\\([0-9]*\\).*/\\1/p' | head -n 1)
+            if [ -n \"\$P\" ]; then
+                sfd=\$(timeout 10 $BB nsenter -t \$P -m /system/bin/sh /data/oneos_genv.sh /system/bin/dumpsys SurfaceFlinger 2>/dev/null)
+                case \"\$sfd\" in
+                    *powerMode=Doze*|*powerMode=Off*|*'powerMode: DOZE'*|*'powerMode: OFF'*) on=0; sf=0 ;;
+                    *) sf=\$(printf '%s\n' \"\$sfd\" | sed -n 's/.*activeMode={id=[0-9]*,.*vsyncRate=\\([0-9]*\\).*/\\1/p' | head -n 1) ;;
+                esac
+            fi
             case \"\$sf\" in ''|*[!0-9]*) sf=0 ;; esac
         fi
         # 0.5.57: a panel under 48 Hz is the stall only when the guest's SurfaceFlinger asked for 20+ Hz more (or

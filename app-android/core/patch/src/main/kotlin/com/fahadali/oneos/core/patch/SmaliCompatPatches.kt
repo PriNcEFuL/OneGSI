@@ -991,6 +991,82 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
             }
         }
 
+        // Shape 1b: Evolution X (shouldExposeAuxCamera + Math.min)
+        val exposeMinRe = Regex(
+            """^    invoke-static \{\}, Landroid/hardware/Camera;->shouldExposeAuxCamera\(\)Z\n\n    move-result (v\d+)\n(?=.*?    invoke-static \{v\d+, v\d+\}, Ljava/lang/Math;->min\(II\)I\n)""",
+            setOf(RegexOption.MULTILINE, RegexOption.DOT_MATCHES_ALL),
+        )
+        val emMin = exposeMinRe.find(text)
+        if (emMin != null && text.contains("extractCameraIdListLocked(II)[Ljava/lang/String;")) {
+            val start = text.indexOf("extractCameraIdListLocked(II)[Ljava/lang/String;")
+            val end = text.indexOf(".end method", start)
+            var body = text.substring(start, end)
+            val mLocal = exposeMinRe.find(body)
+            val key = "    check-cast v6, Landroid/hardware/camera2/CameraManager\$CameraManagerGlobal\$DeviceCameraInfo;\n"
+            if (mLocal != null && body.contains("    .locals 8\n") && body.contains(key)) {
+                val pReg = mLocal.groupValues[1]
+                body = body.replaceRange(
+                    mLocal.range,
+                    "    invoke-static {}, Landroid/hardware/Camera;->shouldExposeAuxCamera()Z\n\n    const/4 $pReg, 0x1\n",
+                )
+                val filter = "\n    # OneOS: filter hidden auxiliary cameras by numeric ID, not map position.\n" +
+                    "    invoke-static {v6}, Landroid/hardware/camera2/CameraManager\$CameraManagerGlobal\$DeviceCameraInfo;->-\$\$Nest\$fgetmCameraId(Landroid/hardware/camera2/CameraManager\$CameraManagerGlobal\$DeviceCameraInfo;)Ljava/lang/String;\n\n" +
+                    "    move-result-object v8\n\n" +
+                    "    const-string v9, \"0\"\n\n" +
+                    "    invoke-virtual {v9, v8}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z\n\n" +
+                    "    move-result v9\n\n" +
+                    "    if-nez v9, :oneos_camera_aux_allowed\n\n" +
+                    "    const-string v9, \"1\"\n\n" +
+                    "    invoke-virtual {v9, v8}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z\n\n" +
+                    "    move-result v9\n\n" +
+                    "    if-eqz v9, :goto_2\n\n" +
+                    "    :oneos_camera_aux_allowed\n"
+                body = body.replaceFirst(key, key + filter).replaceFirst("    .locals 8\n", "    .locals 10\n")
+                ws.updateClass(type, text.substring(0, start) + body + text.substring(end))
+                return
+            }
+        }
+
+        // Shape 1c: Infinity-X (.locals 7 with shouldExposeAuxCamera -> loop limit 2)
+        if (text.contains("shouldExposeAuxCamera()Z") && !text.contains("Math;->min(II)I") &&
+            !text.contains("CameraExtStub;->isAuxCameraClient")
+        ) {
+            val start = text.indexOf("extractCameraIdListLocked(II)[Ljava/lang/String;")
+            if (start >= 0) {
+                val end = text.indexOf(".end method", start)
+                var body = text.substring(start, end)
+                val locM = Regex("""^    \.locals 7$""", RegexOption.MULTILINE).find(body)
+                val limitRe = Regex(
+                    """(    invoke-static \{\}, Landroid/hardware/Camera;->shouldExposeAuxCamera\(\)Z\n+    move-result )v1(\n.*?    const/4 v2, 0x2\n+)    if-eqz v1, :cond_0\n+(    iget-object v1, p0, Landroid/hardware/camera2/CameraManager\$CameraManagerGlobal;->mDeviceStatus:Landroid/util/ArrayMap;\n+    invoke-virtual \{v1\}, Landroid/util/ArrayMap;->size\(\)I\n+    move-result v1\n)\n    goto :goto_0\n+    :cond_0\n    move v1, v2\n(\n.*?    :goto_0\n)""",
+                    RegexOption.DOT_MATCHES_ALL,
+                )
+                val key = "    check-cast v6, Landroid/hardware/camera2/CameraManager\$CameraManagerGlobal\$DeviceCameraInfo;\n"
+                val lm = limitRe.find(body)
+                if (locM != null && lm != null && body.contains(key)) {
+                    body = body.replaceRange(
+                        lm.range,
+                        "${lm.groupValues[1]}v7\n\n    const/4 v7, 0x0\n\n${lm.groupValues[2]}${lm.groupValues[3]}${lm.groupValues[4]}",
+                    )
+                    val filter = "\n    # OneOS: filter hidden auxiliary cameras by numeric ID, not map position.\n" +
+                        "    if-nez v7, :oneos_camera_aux_allowed\n\n" +
+                        "    invoke-static {v6}, Landroid/hardware/camera2/CameraManager\$CameraManagerGlobal\$DeviceCameraInfo;->-\$\$Nest\$fgetmCameraId(Landroid/hardware/camera2/CameraManager\$CameraManagerGlobal\$DeviceCameraInfo;)Ljava/lang/String;\n\n" +
+                        "    move-result-object v8\n\n" +
+                        "    const-string v9, \"0\"\n\n" +
+                        "    invoke-virtual {v9, v8}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z\n\n" +
+                        "    move-result v9\n\n" +
+                        "    if-nez v9, :oneos_camera_aux_allowed\n\n" +
+                        "    const-string v9, \"1\"\n\n" +
+                        "    invoke-virtual {v9, v8}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z\n\n" +
+                        "    move-result v9\n\n" +
+                        "    if-eqz v9, :goto_2\n\n" +
+                        "    :oneos_camera_aux_allowed\n"
+                    body = body.replaceFirst(key, key + filter).replaceFirst("    .locals 7\n", "    .locals 10\n")
+                    ws.updateClass(type, text.substring(0, start) + body + text.substring(end))
+                    return
+                }
+            }
+        }
+
         // Shape 2: plain AOSP extractCameraIdListLocked(II) without shouldExposeAuxCamera
         if (!text.contains("shouldExposeAuxCamera()Z") && !text.contains("CameraExtStub;->isAuxCameraClient")) {
             val start = text.indexOf("extractCameraIdListLocked(II)[Ljava/lang/String;")
@@ -1268,14 +1344,18 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
     fun buildAospSignalPollIfCompatible(mntRoot: File, outDir: File, tempDir: File): Boolean {
         if (File(mntRoot, "system/system_ext/framework/oplus-telephony-common.jar").isFile) return false
         val tcJar = File(mntRoot, "system/framework/telephony-common.jar")
-        val tsApk = File(mntRoot, "system/priv-app/TeleService/TeleService.apk")
-        if (!tcJar.isFile || !tsApk.isFile) return false
+        val tsApk = listOf(
+            "system/priv-app/TeleService/TeleService.apk",
+            "system/system_ext/priv-app/TeleService/TeleService.apk",
+            "system_ext/priv-app/TeleService/TeleService.apk",
+        ).map { File(mntRoot, it) }.firstOrNull { it.isFile } ?: return false
+        if (!tcJar.isFile) return false
 
-        // Verify TelephonyComponentFactory.makeSignalStrengthController(Phone) exists in telephony-common.jar
+        // Verify TelephonyComponentFactory.makeSignalStrengthController(GsmCdmaPhone) exists in telephony-common.jar
         val ws = DexJarWorkspace.open(tcJar)
         val tcf = ws.readClass("Lcom/android/internal/telephony/TelephonyComponentFactory;") ?: return false
         val ssc = ws.readClass("Lcom/android/internal/telephony/SignalStrengthController;") ?: return false
-        if (!tcf.contains("makeSignalStrengthController(Lcom/android/internal/telephony/Phone;)Lcom/android/internal/telephony/SignalStrengthController;") ||
+        if (!tcf.contains("makeSignalStrengthController(Lcom/android/internal/telephony/GsmCdmaPhone;)Lcom/android/internal/telephony/SignalStrengthController;") ||
             !ssc.contains("Landroid/os/Handler;")
         ) {
             return false
@@ -1310,8 +1390,9 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
 
             val tcSha = Hashes.sha256(tcJar)
             val tsSha = Hashes.sha256(tsApk)
+            val tsRel = tsApk.relativeTo(mntRoot).path.replace('\\', '/')
             File(outDir, "oneos-telephony.sha256").writeText(
-                "$tcSha system/framework/telephony-common.jar\n$tsSha system/priv-app/TeleService/TeleService.apk\n",
+                "$tcSha system/framework/telephony-common.jar\n$tsSha $tsRel\n",
                 Charsets.UTF_8,
             )
             return true
@@ -1320,5 +1401,184 @@ ${rangesToInfinity("v7", "v0", "v1")}"""
             f2.delete()
             tmpDex.delete()
         }
+    }
+
+    /**
+     * `guest_radio_cap_nr.py`: OR `NETWORK_TYPE_BITMASK_NR` (`0x80000`) into non-zero converted
+     * bitmasks returned by `RILUtils.convertHalRadioCapability` (both HIDL & AIDL overloads) so
+     * Exynos `libsec-ril.so` does not mask 5G NR out of `mAllowedNetworkTypeValue`.
+     */
+    fun applyRadioCapNr(ws: DexJarWorkspace): Boolean {
+        val type = "Lcom/android/internal/telephony/RILUtils;"
+        val text = ws.readClass(type) ?: return false
+        if (text.contains("oneos_rc_nr")) return true
+        val lines = text.split("\n").toMutableList()
+        val convCall = "    invoke-static {v0}, Lcom/android/internal/telephony/RILUtils;->convertHalNetworkTypeBitMask(I)I"
+        val methods = listOf(
+            Regex("""^\.method public static (?:\S+ )?convertHalRadioCapability\(Landroid/hardware/radio/V1_0/RadioCapability;Lcom/android/internal/telephony/RIL;\)Lcom/android/internal/telephony/RadioCapability;$"""),
+            Regex("""^\.method public static (?:\S+ )?convertHalRadioCapability\(Landroid/hardware/radio/modem/RadioCapability;Lcom/android/internal/telephony/RIL;\)Lcom/android/internal/telephony/RadioCapability;$"""),
+        )
+        var patched = 0
+        for ((tagId, re) in methods.withIndex()) {
+            val bounds = SmaliEdit.findMethodBounds(lines) { re.matches(it) } ?: continue
+            val hits = (bounds.first..bounds.second).filter { lines[it] == convCall }
+            if (hits.size != 1) continue
+            var k = hits[0] + 1
+            while (k < bounds.second && (lines[k].trim().isEmpty() || lines[k].trim().startsWith("."))) k++
+            val mr = Regex("""^\s*move-result ([vp]\d+)$""").matchEntire(lines[k]) ?: continue
+            val ratReg = mr.groupValues[1]
+            if (ratReg == "v0") continue
+            val label = "oneos_rc_nr_$tagId"
+            lines.addAll(
+                k + 1,
+                listOf(
+                    "    # OneOS: Samsung Exynos rild omits NR from GET_RADIO_CAPABILITY (guest_radio_cap_nr.py).",
+                    "    if-eqz $ratReg, :$label",
+                    "    const/high16 v0, 0x80000",
+                    "    or-int/2addr $ratReg, v0",
+                    "    :$label",
+                ),
+            )
+            patched++
+        }
+        if (patched == 0) return false
+        ws.updateClass(type, lines.joinToString("\n"))
+        return true
+    }
+
+    /** `guest_blur_no_thermal.py`: keep cross-window blur enabled when thermal status is SEVERE. */
+    fun applyBlurNoThermal(ws: DexJarWorkspace): Boolean {
+        val type = "Lcom/android/server/wm/BlurController;"
+        val text = ws.readClass(type) ?: return false
+        val lines = text.split("\n").toMutableList()
+        val bounds = SmaliEdit.findMethodBounds(lines) {
+            Regex("""^\.method (?:public |private |final )*updateBlurEnabled\(\)V$""").matches(it)
+        } ?: return false
+        val igetRe = Regex("""^\s*iget-boolean (v\d+|p\d+), p0, Lcom/android/server/wm/BlurController;->mDisabledByThermal:Z$""")
+        val hits = mutableListOf<Pair<Int, Int>>()
+        for (k in bounds.first..bounds.second) {
+            val m = igetRe.matchEntire(lines[k]) ?: continue
+            var j = k + 1
+            while (j < bounds.second && lines[j].trim().isEmpty()) j++
+            if (j < bounds.second && Regex("""^\s*if-nez ${Regex.escape(m.groupValues[1])}, :cond_\w+$""").matches(lines[j])) {
+                hits += k to j
+            }
+        }
+        if (hits.size != 1) return false
+        val (k, j) = hits[0]
+        lines.subList(k, j + 1).clear()
+        ws.updateClass(type, lines.joinToString("\n"))
+        return true
+    }
+
+    /** `comfort_view_bridge.py`: bridge Pixel/Infinity-X Comfort View via DisplayTransformManager level 175. */
+    fun applyComfortViewBridge(ws: DexJarWorkspace): Boolean {
+        val cls = "Lcom/android/server/display/color/ColorDisplayService;"
+        val helper = "Lcom/android/server/display/color/OneOSComfortView;"
+        val text = ws.readClass(cls) ?: return false
+        if (text.contains(helper)) return true
+        val lines = text.split("\n").toMutableList()
+        val bounds = SmaliEdit.findMethodBounds(lines) {
+            Regex("""^\.method (?:public |private |protected )?(?:final )?setUp\(\)V$""").matches(it)
+        } ?: return false
+        if (lines.subList(bounds.first, bounds.second).none { it.contains("\"setUp: currentUser=\"") }) return false
+        SmaliEdit.ensureMinLocals(lines, bounds.first, bounds.second, 1)
+        val at = SmaliEdit.firstCodeIndex(lines, bounds.first, bounds.second)
+        lines.addAll(
+            bounds.second,
+            listOf(
+                "    :oneos_cv_catch",
+                "    move-exception v0",
+                "    goto :oneos_cv_done",
+            ),
+        )
+        lines.addAll(
+            at,
+            listOf(
+                "    :oneos_cv_try_start",
+                "    invoke-static/range {p0 .. p0}, $helper->start($cls)V",
+                "    :oneos_cv_try_end",
+                "    .catch Ljava/lang/Throwable; {:oneos_cv_try_start .. :oneos_cv_try_end} :oneos_cv_catch",
+                "    :oneos_cv_done",
+            ),
+        )
+        ws.updateClass(cls, lines.joinToString("\n"))
+        if (!ws.hasClass(helper)) {
+            ws.addClass(helper, PatchResources.text("OneOSComfortView.smali"), ws.findSectionOf(cls))
+        }
+        return true
+    }
+
+    /** `guest_prox_hover.py`: call proximity from Samsung's touch-panel `hover_proximity` sensor. */
+    fun applyProxHover(ws: DexJarWorkspace): Boolean {
+        val ctrlType = "Lcom/android/server/display/DisplayPowerProximityStateController;"
+        val listType = "Lcom/android/server/display/DisplayPowerProximityStateController\$1;"
+        val helper = "Lcom/android/server/display/OneOSProx;"
+        val listText = ws.readClass(listType) ?: return false
+        val ctrlText = ws.readClass(ctrlType) ?: return false
+        if (listText.contains(helper)) return true
+
+        val lLines = listText.split("\n").toMutableList()
+        val lBounds = SmaliEdit.findMethodBounds(lLines) { it.startsWith(".method") && it.contains(" onSensorChanged(Landroid/hardware/SensorEvent;)V") } ?: return false
+        val i0 = (lBounds.first..lBounds.second).firstOrNull { lLines[it].contains("Landroid/hardware/SensorEvent;->values:[F") } ?: return false
+        val evM = Regex("""\s*iget-object [vp]\d+, ([vp]\d+), Landroid/hardware/SensorEvent;->values:\[F""").matchEntire(lLines[i0]) ?: return false
+        val itIdx = (i0..lBounds.second).firstOrNull { lLines[it].contains("-$\$Nest\$fgetmProximityThreshold(") } ?: return false
+        val getterM = Regex("""\s*invoke-static \{([vp]\d+)\}, (\S+)""").matchEntire(lLines[itIdx]) ?: return false
+        val owner = (itIdx - 1 downTo i0 + 1).map { lLines[it].trim() }.firstOrNull { it.isNotEmpty() } ?: return false
+        val ic = (itIdx..lBounds.second).firstOrNull { Regex("""\s*const/4 [vp]\d+, 0x1$""").matches(lLines[it]) } ?: return false
+        val flag = lLines[ic].trim().split(Regex("\\s+"))[1].removeSuffix(",")
+        val il = (ic..lBounds.second).firstOrNull { Regex("""\s*:cond_\d+$""").matches(lLines[it]) } ?: return false
+        val reg = getterM.groupValues[1]
+        val event = evM.groupValues[1]
+        if (reg == event || reg == flag) return false
+
+        lLines.subList(i0, il).clear()
+        lLines.addAll(
+            i0,
+            listOf(
+                "    $owner",
+                "    invoke-static {$reg}, ${getterM.groupValues[2]}",
+                "    move-result $reg",
+                "    invoke-static {$event, $reg}, $helper->positive(Landroid/hardware/SensorEvent;F)Z",
+                "    move-result $flag",
+            ),
+        )
+        ws.updateClass(listType, lLines.joinToString("\n"))
+
+        val cLines = ctrlText.split("\n").toMutableList()
+        val lpBounds = SmaliEdit.findMethodBounds(cLines) { it.startsWith(".method") && it.contains(" loadProximitySensor()V") } ?: return false
+        val fHits = (lpBounds.first..lpBounds.second).filter { cLines[it].contains("Lcom/android/server/display/utils/SensorUtils;->findSensor(") }
+        val fIdx = fHits.singleOrNull() ?: return false
+        val mrIdx = (fIdx + 1..lpBounds.second).firstOrNull { cLines[it].trim().isNotEmpty() } ?: return false
+        val mrM = Regex("""\s*move-result-object ([vp]\d+)$""").matchEntire(cLines[mrIdx]) ?: return false
+        val argsM = Regex("""\s*invoke-static \{([vp]\d+), ([vp]\d+), ([vp]\d+)\}""").find(cLines[fIdx]) ?: return false
+        val foundReg = mrM.groupValues[1]
+        val spare = listOf(argsM.groupValues[2], argsM.groupValues[3]).firstOrNull { it != foundReg } ?: return false
+        cLines.addAll(
+            mrIdx + 1,
+            listOf(
+                "    iget-object $spare, p0, $ctrlType->mSensorManager:Landroid/hardware/SensorManager;",
+                "    invoke-static {$spare, $foundReg}, $helper->fallback(Landroid/hardware/SensorManager;Landroid/hardware/Sensor;)Landroid/hardware/Sensor;",
+                "    move-result-object $foundReg",
+            ),
+        )
+        val hpBounds = SmaliEdit.findMethodBounds(cLines) { it.startsWith(".method") && it.contains(" handleProximitySensorEvent(JZ)V") } ?: return false
+        val dHits = (hpBounds.first..hpBounds.second).filter { Regex("""\s*const-wide/16 [vp]\d+, 0xfa$""").matches(cLines[it]) }
+        if (dHits.size == 1) {
+            val dReg = cLines[dHits[0]].trim().split(Regex("\\s+"))[1].removeSuffix(",")
+            cLines.removeAt(dHits[0])
+            cLines.addAll(
+                dHits[0],
+                listOf(
+                    "    invoke-static {}, $helper->negativeDelay()J",
+                    "    move-result-wide $dReg",
+                ),
+            )
+        }
+        ws.updateClass(ctrlType, cLines.joinToString("\n"))
+        if (!ws.hasClass(helper)) {
+            ws.addClass(helper, PatchResources.text("OneOSProx.smali"), ws.findSectionOf(ctrlType))
+        }
+        return true
     }
 }
