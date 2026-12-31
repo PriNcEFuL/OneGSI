@@ -1,4 +1,4 @@
-name: Build OneOS Custom GSI
+name: Build OneGSI
 
 on:
   push:
@@ -123,19 +123,19 @@ jobs:
         run: |
           mkdir -p dist
           FULL_REL=$(ls app-android/app/build/outputs/apk/full/release/*.apk | head -n 1)
-          cp "$FULL_REL" "dist/OneOS-0.5.79-custom-gsi.apk"
+          cp "$FULL_REL" "dist/OneGSI-v0.5.apk"
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
           python3 - <<'PY'
           import hashlib, json, pathlib
-          apk = pathlib.Path("dist/OneOS-0.5.79-custom-gsi.apk")
+          apk = pathlib.Path("dist/OneGSI-v0.5.apk")
           data = apk.read_bytes()
           meta = {
               "versionCode": 223,
-              "versionName": "0.5.79",
+              "versionName": "0.5",
               "bytes": len(data),
               "sha256": hashlib.sha256(data).hexdigest(),
-              "apk": "https://github.com/PriNcEFuL/OneOS/releases/download/v0.5.79/OneOS-0.5.79-custom-gsi.apk",
-              "notes": "Liquid Glass UI, floating nav bar, manual device fixes profile selector, and DEX v041 support.",
+              "apk": "https://github.com/PriNcEFuL/OneGSI/releases/download/v0.5/OneGSI-v0.5.apk",
+              "notes": "OneGSI v0.5 — rebranded with black OLED icon, PriNcEFuL credit, richer Liquid Glass UI, OG OneOS / Custom GSI section bar, and full fingerprint & lockscreen fixes.",
               "systems": "*",
           }
           pathlib.Path("dist/update.json").write_text(json.dumps(meta, indent=2) + "\n")
@@ -147,28 +147,28 @@ jobs:
       - name: Upload built APKs artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OneOS-CustomGSI-APKs
+          name: OneGSI-APKs
           path: dist/
 
-      - name: Publish GitHub Release v0.5.79
+      - name: Publish GitHub Release v0.5
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.5.79
-          name: OneOS 0.5.79 (Custom GSI Fork)
+          tag_name: v0.5
+          name: OneGSI v0.5
           body: |
-            Built from source via GitHub Actions on `PriNcEFuL/OneOS`.
+            Built from source via GitHub Actions on `PriNcEFuL/OneGSI`.
 
-            **What's included:**
-            - Liquid Glass UI & floating pill navigation bar across OneOS
-            - Redesigned Add Custom GSI & Update GSI modals with clear selected-value cards
-            - Manual **Device fixes profile** selector listing every OneOS-supported Galaxy profile
-            - Full DEX v041 multi-section container support & `app_process64` heap headroom
-            - Custom GSI import (`.img`, `.img.gz`, `.img.xz`, `.zip`, raw or Android Sparse v1.0, ext4 or EROFS)
-            - In-place GSI updates keeping `/data`, apps, accounts, settings, and guest root modules
+            **What's included in OneGSI v0.5:**
+            - Rebranded to **OneGSI** with black OLED launcher icon and `PriNcEFuL` credit
+            - Richer BitChord-style Liquid Glass UI & floating pill navigation bar
+            - Two-section main menu (**OG OneOS | Custom GSI**)
+            - Guest fingerprint (uid-90 HATs, UDFPS coordinates, local HBM/touch signaling, Infinity-X glyph ring) & lockscreen clock fix
+            - Aux camera ID 20 flashlight fix, AOSP signal poll (`oneos-telephony.jar`), Exynos 5G NR radio capability, AOD `panel_keeper` fix
+            - Custom GSI import (`.img`, `.img.gz`, `.img.xz`, `.zip`, raw/sparse, ext4/EROFS) & in-place updates keeping `/data`
 
             **Assets:**
-            - `OneOS-0.5.79-custom-gsi.apk` — signed Custom GSI release build
+            - `OneGSI-v0.5.apk` — signed OneGSI v0.5 release build
             - `SHA256SUMS.txt` & `update.json`
           files: dist/*
           make_latest: "true"
