@@ -22,6 +22,7 @@ sourceSets {
                 "OneOSTelephonyComponentFactory.smali",
                 "OneOSSignalPollAosp.smali",
                 "OneOSSignalPoll.smali",
+                "OneOSGuestLock.smali",
                 "oneui95_floating_add.txt",
             )
         }

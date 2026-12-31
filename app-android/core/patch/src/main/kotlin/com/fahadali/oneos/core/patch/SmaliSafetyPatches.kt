@@ -1784,4 +1784,438 @@ object SmaliSafetyPatches {
             throw PatchRefusedException("guest_own_vold: expected ServiceManager vold lookups in ${ws.sourceJar.name}, found 0")
         }
     }
+
+    /**
+     * Port of `switcher/patches/guest_local_lock.py`: installs the guest-only screen lock
+     * (PIN/pattern/password kept in the guest's `/data/system/oneos_guest_lock`, PBKDF2-HMAC-SHA256)
+     * in front of `guest_no_gatekeeper` so nothing touches One UI's gatekeeper, weaver, or keystore.
+     * Returns `true` when applied, `false` when the framework shape does not match (skipped safely).
+     */
+    fun applyGuestLocalLock(ws: DexJarWorkspace): Boolean {
+        val lssType = "Lcom/android/server/locksettings/LockSettingsService;"
+        val authType = "Lcom/android/server/locksettings/LockSettingsStrongAuth;"
+        val tmsType = "Lcom/android/server/trust/TrustManagerService;"
+        val preType = "Lcom/android/server/biometrics/PreAuthInfo;"
+        val helperType = "Lcom/android/server/locksettings/OneOSGuestLock;"
+        val cred = "Lcom/android/internal/widget/LockscreenCredential;"
+        val vcr = "Lcom/android/internal/widget/VerifyCredentialResponse;"
+        val builder = "Lcom/android/internal/widget/VerifyCredentialResponse\$Builder;"
+        val callback = "Lcom/android/internal/widget/ICheckCredentialProgressCallback;"
+        val duration = "Ljava/time/Duration;"
+        val slog = "Landroid/util/Slog;"
+
+        val lssSec = ws.findSectionOf(lssType) ?: return false
+        val authSec = ws.findSectionOf(authType) ?: return false
+        if (lssSec != authSec) return false
+        val lssText = ws.readClass(lssType) ?: return false
+        val authText = ws.readClass(authType) ?: return false
+        val tmsText = ws.readClass(tmsType) ?: return false
+        val preText = ws.readClass(preType) ?: return false
+
+        val alreadyLss = lssText.contains("oneosGuestLockVerify")
+        val alreadyTms = tmsText.contains("OneOS: the guest lock state is not sent to the keystore of the phone")
+        val alreadyHelper = ws.hasClass(helperType)
+        if (alreadyLss && alreadyTms && alreadyHelper) return false
+        if (alreadyLss || alreadyTms || alreadyHelper) return false
+
+        val authUnlock = listOf("reportSuccessfulStrongAuthUnlock", "handleScheduleStrongAuthTimeout").firstOrNull { name ->
+            val m = Regex("""^\.method (?:[a-z-]+ )*${Regex.escape(name)}\(I\)V$""", RegexOption.MULTILINE).find(authText)
+            m != null && !m.value.contains(" private ") && !m.value.contains(" static ")
+        } ?: return false
+
+        val lssLines = lssText.split("\n").toMutableList()
+        if (!lssLines.any { Regex("""^\.field (?:[a-z]+ )*mStrongAuth:${Regex.escape(authType)}$""").matches(it) }) {
+            return false
+        }
+
+        fun findMethod(lines: List<String>, name: String, desc: String): Triple<Int, Int, Int>? {
+            val head = Regex("""^\.method (?:[a-z-]+ )*${Regex.escape(name + desc)}$""")
+            val hits = lines.indices.filter { head.matches(lines[it]) }
+            if (hits.size != 1) return null
+            val i = hits[0]
+            if (lines[i].contains(" static ")) return null
+            val end = (i until lines.size).firstOrNull { lines[it] == ".end method" } ?: return null
+            val lm = Regex("""^\s*\.locals (\d+)$""").matchEntire(lines.getOrNull(i + 1).orEmpty()) ?: return null
+            return Triple(i, end, lm.groupValues[1].toInt())
+        }
+
+        fun entryIndex(lines: List<String>, start: Int): Int {
+            var j = start + 2
+            while (j < lines.size) {
+                val s = lines[j].trim()
+                when {
+                    s.startsWith(".param") -> j++
+                    s.startsWith(".annotation") -> {
+                        while (j < lines.size && lines[j].trim() != ".end annotation") j++
+                        j++
+                    }
+                    s.isEmpty() || s == ".end param" -> j++
+                    else -> return j
+                }
+            }
+            return start + 2
+        }
+
+        fun codeLines(lines: List<String>, first: Int, last: Int): List<Pair<Int, String>> =
+            (first + 1 until last).mapNotNull { k ->
+                val s = lines[k].trim()
+                if (s.isNotEmpty() && s[0] !in ".:#") k to s else null
+            }
+
+        fun invokeKind(header: String): String = if (header.contains(" private ")) "invoke-direct" else "invoke-virtual"
+
+        val setM = findMethod(lssLines, "setLockCredentialInternal", "(${cred}${cred}IZ)Z")
+            ?: findMethod(lssLines, "setLockCredentialInternal", "(${cred}${cred}IZZI)Z")
+            ?: return false
+        val verM = findMethod(lssLines, "doVerifyCredential", "(${cred}I${callback}I)${vcr}") ?: return false
+        val typeM = findMethod(lssLines, "getCredentialType", "(I)I") ?: return false
+        val gkM = findMethod(lssLines, "verifyGatekeeperPasswordHandle", "(JJI)${vcr}") ?: return false
+        val frpM = findMethod(lssLines, "enforceFrpNotActive", "()V") ?: return false
+        val invM = findMethod(lssLines, "invalidateCredentialTypeCaches", "(I)V") ?: return false
+        val reqM = findMethod(lssLines, "requireStrongAuth", "(II)V") ?: return false
+        if (lssLines[reqM.first].contains(" private ")) return false
+
+        val lisM = findMethod(lssLines, "notifyLockSettingsStateListeners", "(ZI)V")
+        val lisName: String
+        val lisKind: String
+        val addListenersCopy: Boolean
+        if (lisM != null) {
+            lisName = "notifyLockSettingsStateListeners"
+            lisKind = invokeKind(lssLines[lisM.first])
+            addListenersCopy = false
+        } else {
+            if (!lssText.contains("mLockSettingsStateListeners:Ljava/util/concurrent/CopyOnWriteArrayList;") ||
+                !lssText.contains("LockSettingsStateListener;->onAuthenticationSucceeded(I)V")
+            ) return false
+            lisName = "oneosNotifyLockSettingsStateListeners"
+            lisKind = "invoke-direct"
+            addListenersCopy = true
+        }
+
+        // Verify the gatekeeper guard is right at the entry of setLockCredentialInternal.
+        val setCode = codeLines(lssLines, setM.first, setM.second)
+        if (setCode.size < 2 ||
+            setCode[0].second != "const-string v0, \"LockSettingsService\"" ||
+            !setCode[1].second.startsWith("const-string v1, \"OneOS: the screen lock is the phone")
+        ) return false
+
+        // Validate getCredentialType shape (supports AOSP, Infinity-X .locals 0 / p0, One UI 9.5).
+        val tCode = codeLines(lssLines, typeM.first, typeM.second)
+        val tCallRe = Regex("""invoke-(?:direct|virtual) \{p0, p1\}, ${Regex.escape(lssType)}->getCredentialTypeInternal\(I\)I""")
+        if (tCode.size !in setOf(3, 4, 7) || !tCallRe.matches(tCode[tCode.size - 3].second)) return false
+        val tMoveM = Regex("""move-result ([vp]\d+)""").matchEntire(tCode[tCode.size - 2].second) ?: return false
+        val tReg = tMoveM.groupValues[1]
+        if (tCode[tCode.size - 1].second != "return $tReg" || typeM.third > 8) return false
+        if ((typeM.first until typeM.second).any { lssLines[it].contains(".catch") || lssLines[it].trim().startsWith(":") }) {
+            return false
+        }
+
+        // Patch TrustManagerService.notifyKeystoreOfDeviceLockState.
+        val tmsLines = tmsText.split("\n").toMutableList()
+        val tmsM = findMethod(tmsLines, "notifyKeystoreOfDeviceLockState", "(IZ)V") ?: return false
+        if (tmsM.third < 2) return false
+        val reportsKeystore = (tmsM.first until tmsM.second).any {
+            val l = tmsLines[it]
+            l.contains("Landroid/security/KeyStoreAuthorization;->onDeviceLocked(") ||
+                (l.contains("Landroid/security/authorization/IKeystoreAuthorization") && l.contains("->onDeviceLocked("))
+        }
+        if (!reportsKeystore) return false
+
+        // Patch PreAuthInfo isDeviceSecure result.
+        val preLines = preText.split("\n").toMutableList()
+        val preCallRe = Regex("""\s*invoke-interface(?:/range)? \{[^}]*\}, Landroid/app/trust/ITrustManager;->isDeviceSecure\(II\)Z""")
+        val preSites = preLines.indices.filter { preCallRe.matches(preLines[it]) }
+        if (preSites.size != 1) return false
+        var pj = preSites[0] + 1
+        while (pj < preLines.size && (preLines[pj].isBlank() || preLines[pj].trim().startsWith(".line"))) pj++
+        val preMoveM = Regex("""\s*move-result (v\d+)""").matchEntire(preLines.getOrNull(pj).orEmpty()) ?: return false
+
+        // Reserve .locals 1 on Infinity-X style pass-through wrappers.
+        if (setM.third < 1) lssLines[setM.first + 1] = "    .locals 1"
+        if (verM.third < 1) lssLines[verM.first + 1] = "    .locals 1"
+
+        val setHook = """
+            # OneOS: the guest's own screen lock is asked first (guest_local_lock).
+            invoke-direct/range {p0 .. p3}, ${lssType}->oneosGuestLockSet(${cred}${cred}I)I
+
+            move-result v0
+
+            if-ltz v0, :oneos_gl_guard
+
+            if-eqz v0, :oneos_gl_refused
+
+            const/4 v0, 0x1
+
+            return v0
+
+            :oneos_gl_refused
+            const/4 v0, 0x0
+
+            return v0
+
+            :oneos_gl_guard
+        """.trimIndent().split("\n").map { if (it.isBlank()) "" else "    $it" }
+
+        val verifyHook = """
+            # OneOS: with a guest screen lock set, the guest's own record answers.
+            invoke-direct/range {p0 .. p3}, ${lssType}->oneosGuestLockVerify(${cred}I${callback})${vcr}
+
+            move-result-object v0
+
+            if-eqz v0, :oneos_gl_native
+
+            return-object v0
+
+            :oneos_gl_native
+        """.trimIndent().split("\n").map { if (it.isBlank()) "" else "    $it" }
+
+        val spare = "v${typeM.third}"
+        val typeFront = listOf(
+            "",
+            "    :oneos_gl_type_start",
+            "    invoke-static {p1, $tReg}, ${helperType}->credentialType(II)I",
+            "    move-result $tReg",
+            "    :oneos_gl_type_end",
+            "    .catch Ljava/lang/Throwable; {:oneos_gl_type_start .. :oneos_gl_type_end} :oneos_gl_type_catch",
+            "    :oneos_gl_type_done",
+        )
+        val typeBack = listOf(
+            "",
+            "    :oneos_gl_type_catch",
+            "    move-exception $spare",
+            "    goto :oneos_gl_type_done",
+        )
+
+        val frpHook = listOf(
+            "    # OneOS: guest lock does not depend on host FRP secret.",
+            "    return-void",
+        )
+
+        val gkHook = listOf(
+            "    # OneOS: answer guest lock handle with enrollment token.",
+            "    invoke-static {p1, p2, p5}, ${helperType}->hat(JI)[B",
+            "    move-result-object v0",
+            "    if-eqz v0, :oneos_gl_gk_native",
+            "    new-instance v1, $builder",
+            "    invoke-direct {v1}, ${builder}-><init>()V",
+            "    invoke-virtual {v1, v0}, ${builder}->setGatekeeperHAT([B)$builder",
+            "    move-result-object v1",
+            "    invoke-virtual {v1}, ${builder}->build()$vcr",
+            "    move-result-object v1",
+            "    return-object v1",
+            "    :oneos_gl_gk_native",
+        )
+
+        val invKind = invokeKind(lssLines[invM.first])
+        val tail = buildList {
+            add("")
+            add(".method private oneosGuestLockSet(${cred}${cred}I)I")
+            add("    .locals 8")
+            add("    const/4 v7, -0x1")
+            add("    if-nez p3, :oneos_gl_done")
+            add("    if-eqz p1, :oneos_gl_done")
+            add("    :oneos_gl_try_start")
+            add("    const/4 v1, 0x0")
+            add("    const/4 v2, 0x0")
+            add("    invoke-virtual {p1}, ${cred}->isNone()Z")
+            add("    move-result v0")
+            add("    if-eqz v0, :oneos_gl_new")
+            add("    const/4 v0, -0x1")
+            add("    goto :oneos_gl_saved")
+            add("    :oneos_gl_new")
+            add("    invoke-virtual {p1}, ${cred}->getCredential()[B")
+            add("    move-result-object v1")
+            add("    invoke-virtual {p1}, ${cred}->getType()I")
+            add("    move-result v0")
+            add("    :oneos_gl_saved")
+            add("    if-eqz p2, :oneos_gl_call")
+            add("    invoke-virtual {p2}, ${cred}->isNone()Z")
+            add("    move-result v3")
+            add("    if-nez v3, :oneos_gl_call")
+            add("    invoke-virtual {p2}, ${cred}->getCredential()[B")
+            add("    move-result-object v2")
+            add("    :oneos_gl_call")
+            add("    invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J")
+            add("    move-result-wide v3")
+            add("    invoke-static {}, Ljava/lang/System;->currentTimeMillis()J")
+            add("    move-result-wide v5")
+            add("    invoke-static/range {v0 .. v6}, ${helperType}->change(I[B[BJJ)I")
+            add("    move-result v7")
+            add("    :oneos_gl_try_end")
+            add("    .catch Ljava/lang/Throwable; {:oneos_gl_try_start .. :oneos_gl_try_end} :oneos_gl_catch")
+            add("    const/4 v0, 0x1")
+            add("    if-ne v7, v0, :oneos_gl_done")
+            add("    $invKind {p0, p3}, ${lssType}->invalidateCredentialTypeCaches(I)V")
+            add("    const-string v0, \"LockSettingsService\"")
+            add("    const-string v1, \"OneOS: guest screen lock set, changed or removed\"")
+            add("    invoke-static {v0, v1}, ${slog}->i(Ljava/lang/String;Ljava/lang/String;)I")
+            add("    :oneos_gl_done")
+            add("    return v7")
+            add("    :oneos_gl_catch")
+            add("    move-exception v0")
+            add("    const-string v1, \"LockSettingsService\"")
+            add("    const-string v2, \"OneOS: the guest screen lock cannot be used\"")
+            add("    invoke-static {v1, v2, v0}, ${slog}->w(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I")
+            add("    const/4 v7, -0x1")
+            add("    goto :oneos_gl_done")
+            add(".end method")
+            add("")
+            add(".method private oneosGuestLockVerify(${cred}I${callback})$vcr")
+            add("    .locals 8")
+            add("    const/4 v7, 0x0")
+            add("    if-nez p2, :oneos_gl_native")
+            add("    if-eqz p1, :oneos_gl_native")
+            add("    :oneos_gl_try_start")
+            add("    invoke-virtual {p1}, ${cred}->isNone()Z")
+            add("    move-result v0")
+            add("    if-nez v0, :oneos_gl_native")
+            add("    invoke-virtual {p1}, ${cred}->getCredential()[B")
+            add("    move-result-object v0")
+            add("    invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J")
+            add("    move-result-wide v1")
+            add("    invoke-static {}, Ljava/lang/System;->currentTimeMillis()J")
+            add("    move-result-wide v3")
+            add("    invoke-static/range {v0 .. v4}, ${helperType}->verify([BJJ)J")
+            add("    move-result-wide v0")
+            add("    :oneos_gl_try_end")
+            add("    .catch Ljava/lang/Throwable; {:oneos_gl_try_start .. :oneos_gl_try_end} :oneos_gl_catch")
+            add("    const-wide/16 v2, -0x1")
+            add("    cmp-long v4, v0, v2")
+            add("    if-eqz v4, :oneos_gl_native")
+            add("    const-wide/16 v2, 0x0")
+            add("    cmp-long v4, v0, v2")
+            add("    if-nez v4, :oneos_gl_failed")
+            add("    if-eqz p3, :oneos_gl_matched")
+            add("    :oneos_gl_cb_start")
+            add("    invoke-interface {p3}, ${callback}->onCredentialVerified()V")
+            add("    :oneos_gl_cb_end")
+            add("    .catch Ljava/lang/Throwable; {:oneos_gl_cb_start .. :oneos_gl_cb_end} :oneos_gl_cb_catch")
+            add("    :oneos_gl_matched")
+            add("    iget-object v0, p0, ${lssType}->mStrongAuth:$authType")
+            add("    invoke-virtual {v0, p2}, ${authType}->${authUnlock}(I)V")
+            add("    const/4 v0, 0x1")
+            add("    $lisKind {p0, v0, p2}, ${lssType}->${lisName}(ZI)V")
+            add("    new-instance v7, $builder")
+            add("    invoke-direct {v7}, ${builder}-><init>()V")
+            add("    const-wide v0, 0x4f4e454f53L")
+            add("    invoke-virtual {v7, v0, v1}, ${builder}->setGatekeeperPasswordHandle(J)$builder")
+            add("    move-result-object v7")
+            add("    invoke-virtual {v7}, ${builder}->build()$vcr")
+            add("    move-result-object v7")
+            add("    return-object v7")
+            add("    :oneos_gl_failed")
+            add("    if-lez v4, :oneos_gl_waiting")
+            add("    const-wide/16 v2, 0x1")
+            add("    sub-long/2addr v0, v2")
+            add("    invoke-static {v0, v1}, ${duration}->ofMillis(J)$duration")
+            add("    move-result-object v5")
+            add("    invoke-static {v5}, ${vcr}->credIncorrect($duration)$vcr")
+            add("    move-result-object v7")
+            add("    goto :oneos_gl_reported")
+            add("    :oneos_gl_waiting")
+            add("    neg-long v0, v0")
+            add("    const-wide/16 v2, 0x2")
+            add("    sub-long/2addr v0, v2")
+            add("    invoke-static {v0, v1}, ${duration}->ofMillis(J)$duration")
+            add("    move-result-object v5")
+            add("    invoke-static {v5}, ${vcr}->fromTimeout($duration)$vcr")
+            add("    move-result-object v7")
+            add("    :oneos_gl_reported")
+            add("    const-wide/16 v2, 0x0")
+            add("    cmp-long v4, v0, v2")
+            add("    if-lez v4, :oneos_gl_listeners")
+            add("    const/16 v4, 0x8")
+            add("    invoke-virtual {p0, v4, p2}, ${lssType}->requireStrongAuth(II)V")
+            add("    :oneos_gl_listeners")
+            add("    const/4 v4, 0x0")
+            add("    $lisKind {p0, v4, p2}, ${lssType}->${lisName}(ZI)V")
+            add("    return-object v7")
+            add("    :oneos_gl_native")
+            add("    return-object v7")
+            add("    :oneos_gl_catch")
+            add("    move-exception v0")
+            add("    const-string v1, \"LockSettingsService\"")
+            add("    const-string v2, \"OneOS: the guest screen lock cannot be used\"")
+            add("    invoke-static {v1, v2, v0}, ${slog}->w(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I")
+            add("    goto :oneos_gl_native")
+            add("    :oneos_gl_cb_catch")
+            add("    move-exception v0")
+            add("    goto :oneos_gl_matched")
+            add(".end method")
+            if (addListenersCopy) {
+                add("")
+                add(".method private oneosNotifyLockSettingsStateListeners(ZI)V")
+                add("    .locals 2")
+                add("    iget-object v0, p0, ${lssType}->mLockSettingsStateListeners:Ljava/util/concurrent/CopyOnWriteArrayList;")
+                add("    invoke-virtual {v0}, Ljava/util/concurrent/CopyOnWriteArrayList;->iterator()Ljava/util/Iterator;")
+                add("    move-result-object v0")
+                add("    :oneos_nl_loop")
+                add("    invoke-interface {v0}, Ljava/util/Iterator;->hasNext()Z")
+                add("    move-result v1")
+                add("    if-eqz v1, :oneos_nl_done")
+                add("    invoke-interface {v0}, Ljava/util/Iterator;->next()Ljava/lang/Object;")
+                add("    move-result-object v1")
+                add("    check-cast v1, Lcom/android/server/locksettings/LockSettingsStateListener;")
+                add("    if-eqz p1, :oneos_nl_failed")
+                add("    invoke-interface {v1, p2}, Lcom/android/server/locksettings/LockSettingsStateListener;->onAuthenticationSucceeded(I)V")
+                add("    goto :oneos_nl_loop")
+                add("    :oneos_nl_failed")
+                add("    invoke-interface {v1, p2}, Lcom/android/server/locksettings/LockSettingsStateListener;->onAuthenticationFailed(I)V")
+                add("    goto :oneos_nl_loop")
+                add("    :oneos_nl_done")
+                add("    return-void")
+                add(".end method")
+            }
+            add("")
+        }
+
+        // Apply LSS edits in reverse index order.
+        val edits = listOf(
+            Triple(entryIndex(lssLines, setM.first), entryIndex(lssLines, setM.first), setHook),
+            Triple(entryIndex(lssLines, verM.first), entryIndex(lssLines, verM.first), verifyHook),
+            Triple(typeM.first + 1, typeM.first + 2, listOf("    .locals ${typeM.third + 1}")),
+            Triple(tCode[tCode.size - 2].first + 1, tCode[tCode.size - 2].first + 1, typeFront),
+            Triple(tCode[tCode.size - 1].first + 1, tCode[tCode.size - 1].first + 1, typeBack),
+            Triple(entryIndex(lssLines, frpM.first), entryIndex(lssLines, frpM.first), frpHook),
+            Triple(gkM.first + 1, gkM.first + 2, listOf("    .locals ${maxOf(gkM.third, 2)}")),
+            Triple(entryIndex(lssLines, gkM.first), entryIndex(lssLines, gkM.first), gkHook),
+        ).sortedByDescending { it.first }
+        for ((first, last, rep) in edits) {
+            lssLines.subList(first, last).clear()
+            lssLines.addAll(first, rep)
+        }
+        while (lssLines.isNotEmpty() && lssLines.last().isEmpty()) lssLines.removeAt(lssLines.lastIndex)
+        lssLines.addAll(tail)
+
+        // Apply TMS edit.
+        val tmsAt = entryIndex(tmsLines, tmsM.first)
+        tmsLines.addAll(
+            tmsAt,
+            listOf(
+                "    if-eqz p2, :oneos_gl_unlocked",
+                "    const-string v0, \"TrustManagerService\"",
+                "    const-string v1, \"OneOS: the guest lock state is not sent to the keystore of the phone\"",
+                "    invoke-static {v0, v1}, ${slog}->i(Ljava/lang/String;Ljava/lang/String;)I",
+                "    return-void",
+                "    :oneos_gl_unlocked",
+            ),
+        )
+
+        // Apply PreAuthInfo edit.
+        preLines.addAll(
+            pj + 1,
+            listOf(
+                "",
+                "    # OneOS: guest lock cannot provide a gatekeeper token for app DEVICE_CREDENTIAL prompts.",
+                "    const/16 ${preMoveM.groupValues[1]}, 0x0",
+            ),
+        )
+
+        val helperSmali = PatchResources.text("OneOSGuestLock.smali")
+        ws.updateClass(lssType, lssLines.joinToString("\n"))
+        ws.updateClass(tmsType, tmsLines.joinToString("\n"))
+        ws.updateClass(preType, preLines.joinToString("\n"))
+        ws.addClass(helperType, helperSmali, preferredSmaliDir = lssSec)
+        return true
+    }
 }

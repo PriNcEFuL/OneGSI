@@ -88,6 +88,11 @@ object GsiPatchOrchestrator {
         SmaliSafetyPatches.applyNoWeaver(servicesWs)
         SmaliSafetyPatches.applyNoBiometricCleanup(servicesWs)
         SmaliSafetyPatches.applyNoGatekeeper(servicesWs)
+        if (SmaliSafetyPatches.applyGuestLocalLock(servicesWs)) {
+            onProgress(51, "Patching services.jar: enabled guest-only screen lock")
+        } else {
+            warnings += "Guest screen lock patch skipped (unrecognized LockSettingsService shape)."
+        }
         onProgress(52, "Patching services.jar: pdb, apexd & app-id guards")
         SmaliSafetyPatches.applyPdbGuards(servicesWs)
         SmaliSafetyPatches.applySpMigrationTolerant(servicesWs)
