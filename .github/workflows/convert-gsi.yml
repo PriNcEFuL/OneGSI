@@ -133,6 +133,28 @@ jobs:
           ls -lh /tmp/dist/
           cat /tmp/dist/SHA256SUMS.txt
 
+      - name: Upload converted GSI as workflow artifact (single file, no 2 GiB limit)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.out_name }}
+          path: /tmp/dist/*
+          retention-days: 14
+
+      - name: Split and publish converted GSI parts to GitHub Release
+        env:
+          OUT_NAME: ${{ inputs.out_name }}
+        run: |
+          set -euo pipefail
+          FILE="/tmp/dist/${OUT_NAME}.img.gz"
+          SIZE=$(stat -c %s "$FILE")
+          if [ "$SIZE" -ge 2147483648 ]; then
+            echo "File is ${SIZE} bytes (>= 2 GiB); splitting into 1900M parts for GitHub Release..."
+            split -b 1900M -d -a 2 "$FILE" "${FILE}.part"
+            rm -f "$FILE"
+            (cd /tmp/dist && sha256sum "${OUT_NAME}.img.gz.part"* > SHA256SUMS.txt)
+          fi
+          ls -lh /tmp/dist/
+
       - name: Publish converted GSI as GitHub Release
         env:
           OUT_NAME: ${{ inputs.out_name }}
@@ -144,6 +166,7 @@ jobs:
             Converted from donor ROM zip via GitHub Actions on `PriNcEFuL/OneGSI`.
 
             - Filesystem: `${{ inputs.fs_type }}`
-            - Import `${{ inputs.out_name }}.img.gz` directly in **OneGSI → Custom GSI**.
+            - **Easiest download**: download the single `${{ inputs.out_name }}.img.gz` from the workflow **Artifacts** section.
+            - **If downloaded as split parts**: rejoin with `cat ${{ inputs.out_name }}.img.gz.part* > ${{ inputs.out_name }}.img.gz` (Windows: `copy /b *.part* ${{ inputs.out_name }}.img.gz`).
           files: /tmp/dist/*
           make_latest: "false"
